@@ -1,6 +1,6 @@
 Package {
     name: "vapor"
-    version: "0.7.0"
+    version: "0.8.0"
     entry: "vapor.main"
     toolchain: "0.0.19"
     deps: [

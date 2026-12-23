@@ -67,6 +67,32 @@ pub fn java_played(json: [u8]) -> u64 fails { std.json.Bad } {
     last
 }
 
+/// True when a launcher profile tracks Minecraft's latest release.
+pub fn java_tracks_latest(json: [u8]) -> bool fails { std.json.Bad } {
+    let .Some(profiles) = std.json.Cursor.new(json).opt_field("profiles")? else { return false }
+    while profiles.next_field()? is .Some(p) {
+        if p.value.str_or("type", "")? == "latest-release" || p.value.str_or("lastVersionId", "")? == "latest-release" { return true }
+    }
+    false
+}
+
+/// Version check for Java Edition when the player has a `latest-release` profile.
+pub fn minecraft_java_check(dir: str) -> Option<VersionCheck> needs { std.sys.Fs } {
+    let have: Vec<str> = []
+    for d in folders_in("$dir/versions") {
+        let name = std.path.file_name_in(.Windows, d) ?? ""
+        if !name.is_empty() { have.push(move name) }
+    }
+    if have.is_empty() { return .None }
+    let tracks = false
+    for file in ["launcher_profiles.json", "launcher_profiles_microsoft_store.json"] {
+        let bytes = std.sys.Fs.read("$dir/$file") ?? []
+        if !bytes.is_empty() && (java_tracks_latest(bytes) ?? false) { tracks = true }
+    }
+    if !tracks { return .None }
+    .Some(VersionCheck { key: "minecraft:java", source: .Minecraft, id: "java", name: "Minecraft: Java Edition", have: move have })
+}
+
 /// Java Edition, when the launcher has fetched a version of it. `dir` is the `.minecraft` folder.
 pub fn minecraft_java(dir: str, launch: Launch, icon: str) -> Option<Game> needs { std.sys.Fs } {
     if folders_in("$dir/versions").is_empty() { return .None }

@@ -464,7 +464,7 @@ pub fn tend_news(mut s: State) {
     if s.alerts.is_empty() || s.now < s.alert_at || !s.note.is_empty() { return }
     let text = s.alerts.remove(0) catch { std.NotFound { .. } => return }
     s.alert_at = s.now + ALERT_GAP
-    s.acts.push(.Alert { text: move text })
+    s.acts.push(.Alert { text: move text, page: .News })
 }
 
 // ---------------------------------------------------------------------------------- the page

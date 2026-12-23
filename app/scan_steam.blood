@@ -97,6 +97,9 @@ pub struct Manifest {
     /// This update's size, and how much of it had arrived when Steam last saved the file.
     pub total: u64
     pub done: u64
+    /// The installed build id, and the build Steam wants to update to when one is queued.
+    pub build: u64 = 0
+    pub target_build: u64 = 0
 }
 
 /// `root` is Steam's own folder. Its library list names every other drive.
@@ -128,6 +131,8 @@ pub fn steam_manifests(root: str) -> Vec<Manifest> needs { std.sys.Fs } {
                 updated_at: number(kv, "appstate/lastupdated")
                 total: number(kv, "appstate/bytestodownload")
                 done: number(kv, "appstate/bytesdownloaded")
+                build: number(kv, "appstate/buildid")
+                target_build: number(kv, "appstate/targetbuildid")
             })
         }
     }

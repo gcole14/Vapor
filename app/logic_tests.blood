@@ -306,6 +306,50 @@ test "Steam's log gives the running download and its speed" {
     assert list[1].paused && !list[1].running && list[1].percent() == 40
 }
 
+test "queued Steam updates keep their own size and detect target build mismatches" {
+    let queued = Manifest { id: "10", name: "Ten", dir: "", flags: 6, bytes: 50_000_000_000, played_at: 0, updated_at: 123, total: 0, done: 0, build: 100, target_build: 200 }
+    let behind = Manifest { id: "20", name: "Twenty", dir: "", flags: 4, bytes: 10_000_000_000, played_at: 0, updated_at: 456, total: 0, done: 0, build: 10, target_build: 11 }
+    let fresh = Manifest { id: "30", name: "Thirty", dir: "", flags: 4, bytes: 10_000, played_at: 0, updated_at: 789, total: 0, done: 0, build: 55, target_build: 55 }
+    let list = pending([queued, behind, fresh], Feed {})
+    assert list.len() == 2
+    assert list[0].id == "10" && list[0].needs_update() && list[0].total == 0 && list[0].token == "200"
+    assert list[1].id == "20" && list[1].needs_update() && list[1].total == 0 && list[1].token == "11"
+}
+
+test "Battle.net and Minecraft version checks parse live versions and spot updates" {
+    let bpsv = "Region!STRING:0|BuildConfig!HEX:16|BuildId!DEC:4|VersionsName!STRING:0\n## seqn = 9\nus|aa|1|1.2.3\neu|bb|2|1.2.4\n"
+    assert blizzard_live_version(bpsv, "eu") == "1.2.4"
+    assert blizzard_live_version(bpsv, "kr") == "1.2.3"
+    assert blizzard_live_version(bpsv, "") == "1.2.3"
+    assert blizzard_live_version("not a table", "us") == ""
+
+    let bnet = VersionCheck { key: "blizzard:pro", source: .Blizzard, id: "pro", name: "Overwatch", area: "eu", have: ["1.2.3"] }
+    assert version_check_url(bnet) == "https://us.version.battle.net/v2/products/pro/versions"
+    let .Some(upd) = check_version_reply(bnet, std.bytes.of_str(bpsv))? else { assert false; return }
+    assert upd.key == "blizzard:pro" && upd.needs_update() && upd.token == "1.2.4" && upd.source == .Blizzard
+    let same = VersionCheck { key: "blizzard:pro", source: .Blizzard, id: "pro", name: "Overwatch", area: "eu", have: ["1.2.4"] }
+    assert check_version_reply(same, std.bytes.of_str(bpsv))? is .None
+
+    let mc_json = std.bytes.of_str("{\"latest\":{\"release\":\"1.21.4\",\"snapshot\":\"25w02a\"}}")
+    assert (minecraft_live_version(mc_json) ?? "") == "1.21.4"
+    let mc = VersionCheck { key: "minecraft:java", source: .Minecraft, id: "java", name: "Minecraft: Java Edition", have: ["1.21.1"] }
+    let .Some(mcupd) = check_version_reply(mc, mc_json)? else { assert false; return }
+    assert mcupd.needs_update() && mcupd.token == "1.21.4"
+    let mc_ok = VersionCheck { key: "minecraft:java", source: .Minecraft, id: "java", name: "Minecraft: Java Edition", have: ["1.21.1", "1.21.4"] }
+    assert check_version_reply(mc_ok, mc_json)? is .None
+}
+
+test "Minecraft checks only trigger when a latest-release profile exists" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("M/versions/1.21.1")?
+        std.sys.write_text("M/launcher_profiles.json", "{\"profiles\":{\"mod\":{\"type\":\"custom\",\"lastVersionId\":\"1.20.4\"}}}")?
+        assert minecraft_java_check("M") is .None
+        std.sys.write_text("M/launcher_profiles.json", "{\"profiles\":{\"a\":{\"type\":\"latest-release\",\"lastVersionId\":\"latest-release\"}}}")?
+        let .Some(c) = minecraft_java_check("M") else { assert false; return }
+        assert c.key == "minecraft:java" && c.have == ["1.21.1"]
+    }
+}
+
 test "a damaged log or cache file is only ever empty" (seed: u64, mut random: std.Tape) {
     let log = std.bytes.of_str("[2026-12-22 16:00:00] AppID 10 update started : download 1/2, store\n[2026-12-22 16:01:00] Current download rate: 8.000 Mbps\n").view_of().to_vec()
     let at = random.pick(log.len())

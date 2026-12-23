@@ -151,7 +151,7 @@ test "the first look tells nothing, and after that each thing is told once" {
     s.acts = []
     let now = s.now
     on_time(mut s, now)
-    assert s.acts.any({ a => a is .Alert(_) }) && s.alerts.len() == 1
+    assert s.acts.any({ a => a is .Alert { text: _, page: _ } }) && s.alerts.len() == 1
     on_time(mut s, now + 1)
     assert s.alerts.len() == 1
     on_time(mut s, now + 20)

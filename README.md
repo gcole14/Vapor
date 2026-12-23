@@ -18,7 +18,7 @@ Vapor looks for a new version every two minutes. When there is one, **Update and
 - **Game pages:** screenshots, achievements, install size, and links to a game's files and settings.
 - **Discover:** browse, search and read Steam store pages. Buying and installing happen in the Steam app.
 - **News:** patch notes and news for your games, sales at the launchers, Epic's free games, discounts on your Steam wishlist, popular games on sale and new releases. Vapor follows the games you played last, plus League of Legends and Deadlock. Change that in **Settings › News**.
-- **Downloads:** Steam downloads in progress, waiting and finished.
+- **Downloads:** Steam downloads in progress, pending game updates (Steam, Battle.net and Minecraft: Java Edition) you can start from Vapor, and recently completed updates.
 - **Friends:** see who is playing what, join open lobbies and servers, and chat. The conversation is Steam's own web chat, shown inside Vapor.
 - **Storage:** point at the drive icon beside Settings to see the room left on each drive.
 - **Quick launch:** press **Ctrl+K** anywhere, type a name and press Enter to play.
@@ -73,7 +73,7 @@ Your friends list must be visible in your Steam privacy settings.
 - **News alerts** need Vapor to be running. It looks every 30 minutes. To keep it running after you close the window, turn on the system tray in **Settings**. The first look at each source is silent, so old news doesn't set off alerts.
 - **Wishlist:** if it looks empty in Vapor, set **Game details** to Public in your Steam privacy settings. Games you save for later in Discover count as well.
 - **Sales:** Steam announces its sales with dates. Epic has no public list of its paid sales, so Vapor reads Epic's prices from [CheapShark](https://www.cheapshark.com), in US dollars, and takes many new discounts at once as a sale. Sales at Battle.net, EA and RSI are noticed only when their own news says so, and EA only if you follow it. Riot has patch notes only.
-- **Downloads** shows Steam only, and can't pause, cancel or reorder. Steam reports its speed about once a minute, so Vapor estimates progress in between.
+- **Downloads** follows live download progress for Steam only, and can't pause, cancel or reorder. Steam reports its speed about once a minute, so Vapor estimates progress in between. Updates for Battle.net and Minecraft: Java Edition are checked against Blizzard and Mojang's public version lists and open their launchers to install.
 - **Achievements and media** are for Steam games only. Steam keeps some of the achievement details on your PC, so a list can be incomplete.
 - **Covers:** Riot games, Star Citizen, and the Java and Bedrock editions of Minecraft, use one official picture each. Battle.net, Epic and EA games that aren't in the Steam store show their icon.
 - Store prices follow the country set in Windows.

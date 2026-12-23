@@ -1,7 +1,7 @@
 /// Settings, in sections.
 namespace vapor
 
-pub const VERSION: str = "0.7.0"
+pub const VERSION: str = "0.8.0"
 
 fn section_icon(x: Section) -> str {
     match x {
@@ -48,7 +48,7 @@ fn settings_page(s: State, mut v: ui.View<Msg>, full: f32) {
                     .Notifications => {
                         setting_row(mut v, "friends", "Friends", "Tell me when a friend starts playing a game.", w) { mut v => toggle(mut v, "b", s.saved.notice_friends, .NoticeFriends) }
                         rule(mut v, "l1")
-                        setting_row(mut v, "downloads", "Downloads", "Tell me when a game is ready to play.", w) { mut v => toggle(mut v, "b", s.saved.notice_downloads, .NoticeDownloads) }
+                        setting_row(mut v, "downloads", "Downloads", "Tell me when a game needs an update or is ready to play.", w) { mut v => toggle(mut v, "b", s.saved.notice_downloads, .NoticeDownloads) }
                         for t in TELLS {
                             let (name, about) = tell_text(t)
                             rule(mut v, "line$name")
@@ -186,7 +186,7 @@ fn privacy_section(s: State, mut v: ui.View<Msg>, w: f32) {
     rule(mut v, "l3")
     v.col("sent", ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, 20.0), max_w: 720.0 }) { mut v =>
         words(mut v, "t", "What leaves this PC", 18.0, SEMI, TEXT)
-        prose(mut v, "p", "Vapor asks Steam about the games it shows, so Steam sees which ones those are. Artwork for Riot games comes from Riot, for Minecraft from Microsoft, and for Star Citizen from Roberts Space Industries. For the News page it reads the public pages of the games you follow, and of Epic's giveaways. Epic's discounts come from CheapShark, a price comparison site. The Messages page shows Steam's own chat page, and Vapor doesn't read what is in it. Steam gets your Steam ID to look up your wishlist. Every few minutes Vapor asks GitHub whether there is a newer version. Nothing is sent anywhere else.", 15.0, DIM)
+        prose(mut v, "p", "Vapor asks Steam about the games it shows, so Steam sees which ones those are. Artwork for Riot games comes from Riot, for Minecraft from Microsoft, and for Star Citizen from Roberts Space Industries. When Battle.net or Minecraft: Java Edition games are installed, Vapor checks Blizzard and Mojang's public version lists for updates. For the News page it reads the public pages of the games you follow, and of Epic's giveaways. Epic's discounts come from CheapShark, a price comparison site. The Messages page shows Steam's own chat page, and Vapor doesn't read what is in it. Steam gets your Steam ID to look up your wishlist. Every few minutes Vapor asks GitHub whether there is a newer version. Nothing is sent anywhere else.", 15.0, DIM)
     }
 }
 

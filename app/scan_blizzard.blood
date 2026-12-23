@@ -47,6 +47,8 @@ priv fn wire_next(src: [u8], mut w: Wire) -> Option<WireField> {
 pub struct BlizzardInstall {
     pub code: str
     pub dir: str
+    pub area: str = ""
+    pub version: str = ""
 }
 
 pub fn blizzard_installs(db: [u8]) -> Vec<BlizzardInstall> {
@@ -56,6 +58,8 @@ pub fn blizzard_installs(db: [u8]) -> Vec<BlizzardInstall> {
         if product.tag != 1 { continue }
         let code = ""
         let dir = ""
+        let area = ""
+        let version = ""
         let fields = Wire { at: product.from, end: product.to }
         while wire_next(db, mut fields) is .Some(f) {
             if f.tag == 2 { code = std.text.from_utf8_lossy(db[f.from..f.to]) }
@@ -63,10 +67,24 @@ pub fn blizzard_installs(db: [u8]) -> Vec<BlizzardInstall> {
                 let settings = Wire { at: f.from, end: f.to }
                 while wire_next(db, mut settings) is .Some(s) {
                     if s.tag == 1 { dir = std.text.from_utf8_lossy(db[s.from..s.to]) }
+                    if s.tag == 2 { area = std.text.from_utf8_lossy(db[s.from..s.to]) }
+                }
+            }
+            if f.tag == 4 {
+                let cached = Wire { at: f.from, end: f.to }
+                while wire_next(db, mut cached) is .Some(c) {
+                    if c.tag == 1 {
+                        let base = Wire { at: c.from, end: c.to }
+                        while wire_next(db, mut base) is .Some(b) {
+                            if b.tag == 7 { version = std.text.from_utf8_lossy(db[b.from..b.to]) }
+                        }
+                    }
                 }
             }
         }
-        if !code.is_empty() && !dir.is_empty() { out.push(BlizzardInstall { code: move code, dir: dir.replace("\\", "/") }) }
+        if !code.is_empty() && !dir.is_empty() {
+            out.push(BlizzardInstall { code: move code, dir: dir.replace("\\", "/"), area: move area, version: move version })
+        }
     }
     out
 }
@@ -101,6 +119,26 @@ priv fn blizzard_exe(dir: str) -> str needs { std.sys.Fs } {
         if first.is_empty() { first = "$dir/${e.name}" }
     }
     first
+}
+
+/// Installed Battle.net games that report a version in `product.db`, for live update checks.
+pub fn blizzard_checks(db_path: str) -> Vec<VersionCheck> needs { std.sys.Fs } {
+    let out: Vec<VersionCheck> = []
+    let db = std.sys.Fs.read(db_path) ?? []
+    for i in blizzard_installs(db) {
+        if i.code == "bna" || i.code == "agent" || i.version.is_empty() || !(std.sys.Fs.exists(i.dir) ?? false) { continue }
+        let name = std.path.file_name_in(.Windows, i.dir) ?? i.code.clone()
+        for (code, known, _) in BLIZZARD_GAMES { if code == i.code { name = known.clone() } }
+        out.push(VersionCheck {
+            key: "blizzard:${i.code}"
+            source: .Blizzard
+            id: i.code.clone()
+            name: move name
+            area: i.area.clone()
+            have: [i.version.clone()]
+        })
+    }
+    out
 }
 
 /// `db_path` is the Agent's product.db.

@@ -166,7 +166,19 @@ fn game_list(s: State, mut v: ui.View<Msg>, list: Vec<u64>, count: u64, w: f32) 
                     cell(mut v, "size", if g.bytes > 0 { size_text(g.bytes) } else { "" }, 80.0)
                 }
                 v.space()
-                btn(mut v, "play", if g.installed { I_PLAY } else { I_DOWNLOAD }, if g.installed { "Play" } else { "Install" }, if g.installed { .Primary } else { .Plain }, .Play { key: g.key.clone() })
+                if s.download_of(g.key) is .Some(d) {
+                    if d.running {
+                        btn(mut v, "play", I_DOWNLOAD, "${if g.installed { "Updating" } else { "Downloading" }} ${d.percent()}%", .Bright, .Go { page: .Downloads })
+                    } else if d.needs_update() {
+                        btn(mut v, "play", I_DOWNLOAD, if d.done > 0 { "Resume update" } else { "Update" }, .Primary, .UpdateGame { key: g.key.clone() })
+                    } else if !g.installed {
+                        btn(mut v, "play", I_DOWNLOAD, if d.done > 0 { "Resume" } else { "Install" }, .Plain, .UpdateGame { key: g.key.clone() })
+                    } else {
+                        btn(mut v, "play", I_PLAY, "Play", .Primary, .Play { key: g.key.clone() })
+                    }
+                } else {
+                    btn(mut v, "play", if g.installed { I_PLAY } else { I_DOWNLOAD }, if g.installed { "Play" } else { "Install" }, if g.installed { .Primary } else { .Plain }, .Play { key: g.key.clone() })
+                }
                 if g.remove != .Nothing { icon_btn(mut v, "remove", I_TRASH, "Uninstall ${g.name}", .Quiet, 38.0, .Remove { key: g.key.clone() }) }
                 else { v.spacer("remove", .Fixed(38.0), .Fixed(1.0)) }
             }

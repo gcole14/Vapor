@@ -1,5 +1,11 @@
 # What's new
 
+## 0.8.0
+
+- Vapor now alerts you when an installed game has an update waiting (for Steam, Battle.net and Minecraft: Java Edition), and clicking the notification opens **Downloads**.
+- **Downloads** now shows a badge in the top bar when updates or downloads are waiting, separates **Updates available** from **Up next**, and lets you start or resume updates directly from the app.
+- Cover cards, library list rows, Home, game pages and **Ctrl+K** now show when a game has an update available and offer an **Update** button.
+
 ## 0.7.0
 
 - **News** is a new page with updates and patch notes for your games, launcher sales, free games, popular games on sale and new releases. League of Legends and Deadlock are followed from the start. Choose others in **Settings › News**.

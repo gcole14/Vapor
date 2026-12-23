@@ -127,7 +127,7 @@ pub fn wanted(s: State) -> Vec<Want> {
         .Discover => want_store(mut out, s)
         .News => want_news(mut out, s)
         .Downloads => {
-            for d in s.downloads { if find_game(s, d.key) is .Some(i) { want_wide(mut out, s, s.games[i]) } }
+            for d in s.all_downloads() { if find_game(s, d.key) is .Some(i) { want_wide(mut out, s, s.games[i]) } }
             for ix in completed(s) { want_wide(mut out, s, s.games[ix]) }
         }
         .Friends => {

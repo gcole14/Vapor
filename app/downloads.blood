@@ -5,6 +5,7 @@
 namespace vapor
 
 priv const UPDATE_WANTED: u64 = 2
+priv const INSTALLED: u64 = 4
 priv const RUNNING: u64 = 256
 priv const PAUSED: u64 = 512
 priv const STARTED: u64 = 1024
@@ -105,18 +106,27 @@ pub fn read_feed(log: str) -> Feed {
 pub fn pending(list: Vec<Manifest>, feed: Feed) -> Vec<Download> {
     let out: Vec<Download> = []
     for m in list {
-        if m.flags & (UPDATE_WANTED | RUNNING | PAUSED | STARTED | WORKING) == 0 { continue }
+        let build_behind = m.target_build != 0 && m.build != 0 && m.target_build != m.build
+        if m.flags & (UPDATE_WANTED | RUNNING | PAUSED | STARTED | WORKING) == 0 && !build_behind { continue }
+        let installed = m.flags & INSTALLED != 0
         let live = feed.id == m.id
         let running = m.flags & PAUSED == 0 && (live || m.flags & (RUNNING | WORKING) != 0)
-        let total = if m.total > 0 { m.total } else if live { feed.total } else { m.bytes }
+        // A queued update may report `bytestodownload = 0` before Steam starts it; don't fall back
+        // to `sizeondisk`, which is the whole game.
+        let total = if m.total > 0 { m.total } else if live { feed.total } else if !installed { m.bytes } else { 0 }
+        let done = std.num.max(m.done, if live { feed.done } else { 0 })
+        let token = if m.target_build != 0 { "${m.target_build}" } else if m.updated_at != 0 { "${m.updated_at}" } else { "pending" }
         out.push(Download {
             id: m.id.clone()
             key: "steam:${m.id}"
             name: m.name.clone()
+            source: .Steam
             total
-            done: std.num.min(std.num.max(m.done, if live { feed.done } else { 0 }), total)
+            done: if total > 0 { std.num.min(done, total) } else { done }
             running
             paused: m.flags & PAUSED != 0
+            installed
+            token: move token
         })
     }
     out.sort_by { a, b =>
@@ -126,5 +136,81 @@ pub fn pending(list: Vec<Manifest>, feed: Feed) -> Vec<Download> {
     out
 }
 
+/// True when `d` is a pending update for an installed game that isn't downloading yet.
+pub fn Download.needs_update(d: Download) -> bool { d.installed && !d.running }
+
 /// Whole percent, 0 to 100.
 pub fn Download.percent(d: Download) -> u64 { if d.total == 0 { 0 } else { std.num.min(d.done * 100 / d.total, 100) } }
+
+/// The live version check URL for a Battle.net or Minecraft game, or "" when unsupported.
+pub fn version_check_url(c: VersionCheck) -> str {
+    match c.source {
+        .Blizzard => if plain_blizzard_code(c.id) { "https://us.version.battle.net/v2/products/${c.id}/versions" } else { "" }
+        .Minecraft => if c.id == "java" { "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" } else { "" }
+        _ => ""
+    }
+}
+
+priv fn plain_blizzard_code(code: str) -> bool {
+    if code.is_empty() || code.len() > 32 { return false }
+    for ch in code.chars() {
+        if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-') { return false }
+    }
+    true
+}
+
+/// Reads the live version string for `area` (falling back to `us`) from Blizzard's BPSV table.
+pub fn blizzard_live_version(bpsv: str, area: str) -> str {
+    let want = if area.is_empty() { "us" } else { std.text.ascii_lower_str(area) }
+    let area_col: Option<u64> = .None
+    let version_col: Option<u64> = .None
+    let fallback = ""
+    for raw_line in bpsv.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let cols = line.split("|")
+        if area_col is .None {
+            for i in 0..cols.len() {
+                let name = std.text.ascii_lower_str(cols[i])
+                if name.starts_with("region!") { area_col = .Some(i) }
+                else if name.starts_with("versionsname!") { version_col = .Some(i) }
+            }
+            if area_col is .None || version_col is .None { return "" }
+            continue
+        }
+        let .Some(rc) = area_col else { return "" }
+        let .Some(vc) = version_col else { return "" }
+        if rc >= cols.len() || vc >= cols.len() { continue }
+        let r = std.text.ascii_lower_str(cols[rc].trim())
+        let v = cols[vc].trim()
+        if v.is_empty() { continue }
+        if r == want { return v }
+        if r == "us" && fallback.is_empty() { fallback = v }
+    }
+    fallback
+}
+
+/// Reads Mojang's `version_manifest_v2.json` and returns `latest.release`, or "".
+pub fn minecraft_live_version(json: [u8]) -> str fails { std.json.Bad } {
+    let .Some(latest) = std.json.Cursor.new(json).opt_field("latest")? else { return "" }
+    latest.str_or("release", "")?
+}
+
+/// Compares a live version response against what is installed and returns a pending update if newer.
+pub fn check_version_reply(c: VersionCheck, body: [u8]) -> Option<Download> fails { std.json.Bad } {
+    if c.have.is_empty() { return .None }
+    let live = match c.source {
+        .Blizzard => blizzard_live_version(std.text.from_utf8_lossy(body), c.area)
+        .Minecraft => minecraft_live_version(body)?
+        _ => ""
+    }
+    if live.is_empty() || c.have.any({ v => v == live }) { return .None }
+    .Some(Download {
+        id: c.id.clone()
+        key: c.key.clone()
+        name: c.name.clone()
+        source: c.source
+        installed: true
+        token: move live
+    })
+}

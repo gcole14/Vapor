@@ -303,6 +303,70 @@ test "a finished download is announced, and progress moves between readings" {
     assert s.acts == [.Scan, .Notify { text: "One is ready to play" }]
 }
 
+test "games needing an update alert once per build and start from the app" {
+    let s = State.new()
+    s.now = 1000
+    let a = steam("10", "Alpha")
+    let b = steam("20", "Beta")
+    b.installed = false
+    let wow = Game { key: "blizzard:wow", source: .Blizzard, id: "wow", name: "World of Warcraft", launch: .Exe { path: "C:/B/Battle.net.exe", args: "--exec=\"launch WoW\"" } }
+    s.local = [move a, move b, move wow]
+    rebuild(mut s)
+
+    let upd = Download { id: "10", key: "steam:10", name: "Alpha", installed: true, token: "500" }
+    set_downloads(mut s, [upd.clone()], Feed {})
+    assert downloads_waiting(s)
+    assert s.acts == [.Save, .Alert { text: "Update available for Alpha", page: .Downloads }]
+
+    // Seeing the same build again doesn't alert a second time.
+    s.acts = []
+    set_downloads(mut s, [upd.clone()], Feed {})
+    assert s.acts.is_empty()
+
+    // A newer build alerts again.
+    let newer_upd = Download { id: "10", key: "steam:10", name: "Alpha", installed: true, token: "501" }
+    set_downloads(mut s, [move newer_upd], Feed {})
+    assert s.acts == [.Save, .Alert { text: "Update available for Alpha", page: .Downloads }]
+
+    // Turning off download notifications silences new alerts and records them so they don't replay.
+    update(mut s, .NoticeDownloads)
+    s.acts = []
+    let third = Download { id: "10", key: "steam:10", name: "Alpha", installed: true, token: "502" }
+    set_downloads(mut s, [third.clone()], Feed {})
+    assert s.acts == [.Save]
+    update(mut s, .NoticeDownloads)
+    s.acts = []
+    set_downloads(mut s, [third.clone()], Feed {})
+    assert s.acts.is_empty()
+
+    // Starting an installed Steam update uses `validate` and schedules an immediate re-poll.
+    s.looked_at = 999
+    update(mut s, .UpdateGame { key: "steam:10" })
+    assert s.acts == [.Open { uri: "steam://validate/10" }] && s.looked_at == 0
+
+    // Starting an uninstalled Steam game uses `install`.
+    s.acts = []
+    update(mut s, .UpdateGame { key: "steam:20" })
+    assert s.acts == [.Open { uri: "steam://install/20" }]
+
+    // Live version check for Battle.net surfaces in all_downloads and alerts once.
+    s.acts = []
+    s.version_checks = [VersionCheck { key: "blizzard:wow", source: .Blizzard, id: "wow", name: "World of Warcraft", area: "us", have: ["11.0.0"] }]
+    check_versions(mut s)
+    let (vid, url) = last_fetch(mut s)
+    assert url.contains("products/wow/versions")
+    finish(mut s, vid, 200, bytes("Region!STRING:0|VersionsName!STRING:0\nus|11.0.5\n"))
+    assert s.download_of("blizzard:wow") is .Some(_) && s.all_downloads().len() == 2
+    assert s.acts == [.Save, .Alert { text: "Update available for World of Warcraft", page: .Downloads }]
+
+    // Updating a Battle.net game opens its launcher without recording it as played.
+    s.acts = []
+    update(mut s, .UpdateGame { key: "blizzard:wow" })
+    assert s.acts == [.Run { path: "C:/B/Battle.net.exe", args: "--exec=\"launch WoW\"" }]
+    let .Some(wi) = find_game(s, "blizzard:wow") else { assert false; return }
+    assert s.games[wi].played_at == 0
+}
+
 test "a friend starting a game is announced once, unless that is turned off" {
     let idle = "{\"steamid\":\"$PAL\",\"personaname\":\"Pal\",\"personastate\":1}"
     let busy = "{\"steamid\":\"$PAL\",\"personaname\":\"Pal\",\"personastate\":1,\"gameid\":\"10\",\"gameextrainfo\":\"Ten\"}"

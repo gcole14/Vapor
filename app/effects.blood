@@ -108,6 +108,10 @@ pub fn scan(mut s: State, at: Places) needs { std.sys.Fs, HostSys } {
     for d in s.disks { drives.push(d.letter.clone()) }
     for g in rsi_scan(at.rsi, drives, programs) { s.local.push(g.clone()) }
     for i in 0..s.local.len() { s.local[i].remove = remover(s.local[i], programs) }
+    let checks = blizzard_checks("${at.program_data}/Battle.net/Agent/product.db")
+    if minecraft_java_check(at.minecraft) is .Some(c) { checks.push(move c) }
+    s.version_checks = move checks
+    s.other_updates.retain { d => s.version_checks.any({ c => c.key == d.key }) }
     rebuild(mut s)
     see_gone(mut s)
 }
@@ -179,10 +183,10 @@ pub fn act(mut s: State, at: Places) needs { std.sys.Fs, std.sys.Random, HostSys
                 }
             }
             .Notify { text } => {
-                s.alerted = false
+                s.alert_page = .None
                 if !s.hidden || HostSys.notify(std.bytes.of_str(text)) == 0 { say(mut s, text.clone()) }
             }
-            .Alert { text } => if !s.hidden && HostSys.in_front() == 1 || HostSys.notify(std.bytes.of_str(text)) == 0 { say(mut s, text.clone()) } else { s.alerted = true }
+            .Alert { text, page } => if !s.hidden && HostSys.in_front() == 1 || HostSys.notify(std.bytes.of_str(text)) == 0 { say(mut s, text.clone()) } else { s.alert_page = .Some(page) }
         }
     }
 }

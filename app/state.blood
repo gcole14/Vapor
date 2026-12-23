@@ -149,6 +149,8 @@ pub enum Msg {
     RemoveNow
     /// Hands a game to Steam: `validate` or `install`.
     AskSteam { what: str, id: str }
+    /// Starts or resumes an update or install for a game.
+    UpdateGame { key: str }
     Rescan
     // Account
     SignIn
@@ -227,8 +229,8 @@ pub enum Act {
     ForgetChat
     /// Shown in the window, or as a Windows notification when it is hidden.
     Notify { text: str }
-    /// News to notice. Windows shows it unless Vapor is in front.
-    Alert { text: str }
+    /// News or game update to notice. Windows shows it unless Vapor is in front.
+    Alert { text: str, page: Page }
     /// Downloads a newer Vapor.
     GetUpdate { release: Release }
 }
@@ -257,6 +259,8 @@ pub enum Job {
     Popular { which: u64 }
     Bargains { which: u64 }
     Prices { ids: Vec<u64> }
+    /// Live version check for a Battle.net or Minecraft game.
+    Version { key: str }
 }
 
 @derive(Eq, Show)
@@ -356,6 +360,10 @@ pub struct State {
     pub leaving_at: u64 = 0
 
     pub downloads: Vec<Download> = []
+    /// Non-Steam games (Battle.net, Minecraft) that have a newer build available online.
+    pub other_updates: Vec<Download> = []
+    pub version_checks: Vec<VersionCheck> = []
+    pub checks_at: u64 = 0
     pub speeds: Vec<u64> = []
     /// Where the running download was at `feed_at`, so that it can move between readings.
     pub feed_done: u64 = 0
@@ -436,8 +444,8 @@ pub struct State {
     /// Alerts that wait for their turn.
     pub alerts: Vec<str> = []
     pub alert_at: u64 = 0
-    /// The last thing Windows showed for Vapor was news.
-    pub alerted: bool = false
+    /// Which page to open if the user clicks the last Windows notification Vapor showed.
+    pub alert_page: Option<Page> = .None
 
     /// A newer Vapor, and when to look again. 0 until Vapor has started.
     pub update: Option<Release> = .None
@@ -739,6 +747,39 @@ priv fn new_collection(mut s: State, key: str) {
 
 // --------------------------------------------------------------------------------- downloads
 
+priv const UPDATE_FORGET: u64 = 30 * 86400
+
+/// Tells the player once per update build when installed games have an update waiting.
+priv fn notice_updates(mut s: State, list: Vec<Download>) {
+    let names: Vec<str> = []
+    let changed = false
+    for d in list {
+        if !d.needs_update() { continue }
+        let id = "update/${d.key}/${d.token}"
+        let known = false
+        for i in 0..s.saved.told.len() {
+            if s.saved.told[i].id != id { continue }
+            known = true
+            if s.saved.told[i].at + 86400 < s.now {
+                s.saved.told[i].at = s.now
+                changed = true
+            }
+        }
+        if known { continue }
+        s.saved.told.push(Told { id: move id, at: s.now })
+        changed = true
+        names.push(d.name.clone())
+    }
+    let now = s.now
+    let before = s.saved.told.len()
+    s.saved.told.retain { t => !t.id.starts_with("update/") || t.at + UPDATE_FORGET > now }
+    if s.saved.told.len() != before { changed = true }
+    if changed { s.acts.push(.Save) }
+    if names.is_empty() || !s.saved.notice_downloads { return }
+    let text = if names.len() == 1 { "Update available for ${names[0]}" } else { "Updates available for ${list_names(names, 3)}" }
+    s.acts.push(.Alert { text: move text, page: .Downloads })
+}
+
 /// Takes in what Steam's files say now.
 pub fn set_downloads(mut s: State, move list: Vec<Download>, move feed: Feed) {
     let finished: Vec<str> = []
@@ -751,11 +792,52 @@ pub fn set_downloads(mut s: State, move list: Vec<Download>, move feed: Feed) {
     }
     s.speeds = feed.speeds.clone()
     s.downloads = move list
+    notice_updates(mut s, s.downloads.clone())
     if finished.is_empty() { return }
     s.acts.push(.Scan)
     if s.saved.notice_downloads {
         s.acts.push(.Notify { text: if finished.len() == 1 { "${finished[0]} is ready to play" } else { "${finished.len()} games are ready to play" } })
     }
+}
+
+/// Checks Battle.net and Minecraft games against their public live version lists.
+pub fn check_versions(mut s: State) {
+    s.checks_at = s.now + NEWS_EVERY
+    for c in s.version_checks {
+        if s.busy_with(.Version { key: c.key.clone() }) { continue }
+        let url = version_check_url(c)
+        if !url.is_empty() { fetch(mut s, .Version { key: c.key.clone() }, move url, "") }
+    }
+}
+
+/// Starts or resumes an update or install for `key`.
+priv fn update_game(mut s: State, key: str) {
+    let down = s.download_of(key)
+    let game = find_game(s, key)
+    if key.starts_with("steam:") {
+        let id = key[6..].clone()
+        let name = if game is .Some(i) { s.games[i].name.clone() } else if down is .Some(d) { d.name.clone() } else { "that game" }
+        let installed = if game is .Some(i) { s.games[i].installed } else if down is .Some(d) { d.installed } else { false }
+        let resumed = if down is .Some(d) { d.done > 0 } else { false }
+        s.looked_at = 0
+        if installed {
+            // `validate` breaks Steam's scheduled-update hold and downloads the patch without
+            // launching the game once it finishes.
+            s.acts.push(.Open { uri: "steam://validate/$id" })
+            say(mut s, "Starting update for $name in Steam")
+        } else {
+            s.acts.push(.Open { uri: "steam://install/$id" })
+            say(mut s, if resumed { "Resuming $name in Steam" } else { "Opening Steam to install $name" })
+        }
+        return
+    }
+    let .Some(i) = game else { return }
+    let g = s.games[i]
+    if !run(mut s, g.launch.clone()) {
+        say(mut s, "Vapor doesn't know how to update ${g.name}.")
+        return
+    }
+    say(mut s, "Opening ${Source.label(g.source)} to update ${g.name}")
 }
 
 /// Bytes a second at the last reading.
@@ -772,17 +854,33 @@ pub fn State.moved(s: State, d: Download) -> Download {
     out
 }
 
+/// Every active download and pending update across launchers, running first and then by name.
+pub fn State.all_downloads(s: State) -> Vec<Download> {
+    let out: Vec<Download> = []
+    for d in s.downloads { out.push(s.moved(d)) }
+    for d in s.other_updates { out.push(d.clone()) }
+    out.sort_by { a, b =>
+        if a.running != b.running { if a.running { .Less } else { .Greater } }
+        else { std.text.lower(a.name).cmp(std.text.lower(b.name)) }
+    }
+    out
+}
+
 pub fn State.download_of(s: State, key: str) -> Option<Download> {
     for d in s.downloads { if d.key == key { return .Some(s.moved(d)) } }
+    for d in s.other_updates { if d.key == key { return .Some(d.clone()) } }
     .None
 }
+
+/// Whether the Downloads tab has active downloads or pending updates waiting.
+pub fn downloads_waiting(s: State) -> bool { s.page != .Downloads && (!s.downloads.is_empty() || !s.other_updates.is_empty()) }
 
 /// Games that finished installing or updating in the last two weeks, newest first.
 pub fn completed(s: State) -> Vec<u64> {
     let out: Vec<u64> = []
     for i in 0..s.games.len() {
         let g = s.games[i]
-        if g.installed && g.updated_at + 1_209_600 > s.now && !s.downloads.any({ d => d.key == g.key }) { out.push(i) }
+        if g.installed && g.updated_at + 1_209_600 > s.now && s.download_of(g.key) is .None { out.push(i) }
     }
     out.sort_by { a, b => s.games[b].updated_at.cmp(s.games[a].updated_at) }
     out.truncate(6)
@@ -1136,8 +1234,11 @@ pub fn update(mut s: State, move msg: Msg) {
         .Remove { key } => if find_game(s, key) is .Some(i) { if s.games[i].remove != .Nothing { s.asking = move key } }
         .RemoveNow => remove_now(mut s)
         .AskSteam { what, id } => s.acts.push(.Open { uri: "steam://$what/$id" })
+        .UpdateGame { key } => update_game(mut s, key)
         .Rescan => {
             s.acts.push(.Scan)
+            s.looked_at = 0
+            if s.checks_at != 0 { s.checks_at = s.now }
             refresh_account(mut s)
             say(mut s, "Library refreshed")
         }
@@ -1344,6 +1445,7 @@ pub fn start(mut s: State) {
     s.update_at = std.num.max(s.now, 1)
     // The library's own requests go first.
     s.news_at = s.now + 4
+    s.checks_at = s.now + 6
 }
 
 /// Called every turn of the main loop.
@@ -1353,6 +1455,7 @@ pub fn on_time(mut s: State, now: u64) {
     if s.friends_load != .Idle && now >= s.friends_at + FRIENDS_EVERY { refresh_friends(mut s) }
     if s.items_due { ask_items(mut s) }
     if s.update_at != 0 && now >= s.update_at { check_update(mut s, false) }
+    if s.checks_at != 0 && now >= s.checks_at { check_versions(mut s) }
     tend_news(mut s)
     if !s.leaving.is_empty() && now >= s.leaving_at {
         // Someone who changed their mind in the launcher leaves nothing to wait for.
@@ -1531,6 +1634,18 @@ pub fn finish(mut s: State, id: u64, status: u32, move body: Vec<u8>) {
         }
         // `news_reply` has filed these.
         .Press(_) | .Wishes | .Popular(_) | .Bargains(_) | .Prices(_) => {}
+        .Version { key } => {
+            if !ok { return }
+            s.other_updates.retain { d => d.key != key }
+            for c in s.version_checks {
+                if c.key != key { continue }
+                let found: Option<Download> = check_version_reply(c, body.view_of()) catch { std.json.Bad { .. } => .None }
+                if found is .Some(d) {
+                    s.other_updates.push(move d)
+                    notice_updates(mut s, s.other_updates.clone())
+                }
+            }
+        }
         .Tags => if ok { s.tags = tag_names(body.view_of()) catch { std.json.Bad { .. } => return } }
     }
 }

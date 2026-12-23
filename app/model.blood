@@ -151,15 +151,33 @@ pub struct Detail {
     pub shots: Vec<str> = []
 }
 
-/// A game Steam is fetching, or will.
+/// A game being downloaded, or waiting for an update.
 pub struct Download {
-    /// The app id.
+    /// The launcher's own id. For Steam, the app id.
     pub id: str
     pub key: str
     pub name: str
+    pub source: Source = .Steam
     pub done: u64 = 0
     pub total: u64 = 0
     /// Steam is working on it now.
     pub running: bool = false
     pub paused: bool = false
+    /// Already installed, so this is an update rather than a new install.
+    pub installed: bool = false
+    /// Identifies this update version or build so Vapor alerts once per update.
+    pub token: str = ""
+}
+
+/// What Vapor needs to check online whether a non-Steam game has a newer build.
+pub struct VersionCheck {
+    pub key: str
+    pub source: Source
+    /// Battle.net product code, or `java` for Minecraft.
+    pub id: str
+    pub name: str
+    /// Battle.net play region, such as `us`.
+    pub area: str = ""
+    /// Installed version strings: Battle.net's current version, or Minecraft's installed folders.
+    pub have: Vec<str> = []
 }

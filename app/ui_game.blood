@@ -20,6 +20,9 @@ fn game_page(s: State, mut v: ui.View<Msg>, g: Game, full: f32) {
             v.spacer("g3", .Fill, .Fixed(22.0))
             v.row("do", ui.Box { gap: 16.0, align: .Center }) { mut v =>
                 play_button(s, mut v, g)
+                if s.download_of(g.key) is .Some(d) {
+                    if d.needs_update() { btn_h(mut v, "launch", I_PLAY, "Play", .Plain, 48.0, .Play { key: g.key.clone() }) }
+                }
                 let loved = s.is_favourite(g.key)
                 icon_btn(mut v, "love", if loved { I_HEARTED } else { I_HEART }, "Favourite", .Plain, 48.0, .Favourite { key: g.key.clone() })
                 v.col("more", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), gap: 6.0 }) { mut v =>
@@ -243,6 +246,13 @@ fn manage_tab(s: State, mut v: ui.View<Msg>, g: Game, w: f32) {
     let rw = std.num.min(w, 1000.0)
     v.col("manage", ui.Box { w: .Fixed(rw) }) { mut v =>
         v.row("facts0", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 20.0 } }) { mut v => facts(s, mut v, g) }
+        if s.download_of(g.key) is .Some(d) {
+            if d.needs_update() {
+                rule(mut v, "l0")
+                let note = if d.total > 0 { "A ${size_text(d.total)} update is waiting for this game." } else { "An update is waiting in ${Source.label(g.source)}." }
+                setting_row(mut v, "update", "Update available", note, rw) { mut v => btn(mut v, "b", I_DOWNLOAD, if d.done > 0 { "Resume update" } else { "Update now" }, .Primary, .UpdateGame { key: g.key.clone() }) }
+            }
+        }
         if g.installed && !g.dir.is_empty() {
             rule(mut v, "l1")
             setting_row(mut v, "files", "Game files", g.dir, rw) { mut v => btn(mut v, "b", I_FOLDER, "Show files", .Plain, .Folder { key: g.key.clone() }) }

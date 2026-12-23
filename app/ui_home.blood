@@ -33,8 +33,17 @@ fn big_type(full: f32) -> f32 { if full >= 1100.0 { 54.0 } else { 40.0 } }
 
 fn play_button(s: State, mut v: ui.View<Msg>, g: Game) {
     if s.download_of(g.key) is .Some(d) {
-        if !g.installed || d.running {
-            btn_h(mut v, "play", I_DOWNLOAD, if d.running { "Downloading ${d.percent()}%" } else { "In your downloads" }, .Primary, 48.0, .Go { page: .Downloads })
+        if d.running {
+            let verb = if g.installed { "Updating" } else { "Downloading" }
+            btn_h(mut v, "play", I_DOWNLOAD, "$verb ${d.percent()}%", .Primary, 48.0, .Go { page: .Downloads })
+            return
+        }
+        if d.needs_update() {
+            btn_h(mut v, "play", I_DOWNLOAD, if d.done > 0 { "Resume update" } else { "Update" }, .Primary, 48.0, .UpdateGame { key: g.key.clone() })
+            return
+        }
+        if !g.installed {
+            btn_h(mut v, "play", I_DOWNLOAD, if d.done > 0 { "Resume install" } else { "In your downloads" }, .Primary, 48.0, .Go { page: .Downloads })
             return
         }
     }
@@ -107,7 +116,7 @@ fn jump_card(s: State, mut v: ui.View<Msg>, n: u64, g: Game, w: f32) {
     }
 }
 
-/// The tick that says a game is ready to play, or how far its download is.
+/// The tick that says a game is ready to play, an update badge, or how far its download is.
 fn badge(s: State, mut v: ui.View<Msg>, g: Game, w: f32, h: f32) {
     let down = s.download_of(g.key)
     let shade = v.style(ui.Style { bg: .Some(fade(0x000000, 0.45)), radius: 14.0 })
@@ -117,6 +126,14 @@ fn badge(s: State, mut v: ui.View<Msg>, g: Game, w: f32, h: f32) {
                 v.row("bar", ui.Box { w: .Fixed(w - 24.0), gap: 10.0, align: .Center }) { mut v =>
                     meter(mut v, "m", w - 78.0, 6.0, d.percent().to_f32() / 100.0)
                     words(mut v, "p", "${d.percent()}%", 14.0, MEDIUM, TEXT)
+                }
+                return
+            }
+            if d.needs_update() {
+                let pill = v.style(ui.Style { bg: .Some(fade(0x0D0F12, 0.9)), radius: 12.0, border_w: 1.0, border: .Some(tone(CYAN)), pad: ui.Insets.xy(10.0, 4.0) })
+                v.row("upd", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: pill }) { mut v =>
+                    sym(mut v, "i", I_DOWNLOAD, 13.0, CYAN)
+                    words(mut v, "t", "Update", 12.0, SEMI, CYAN)
                 }
                 return
             }

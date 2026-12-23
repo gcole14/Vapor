@@ -70,7 +70,12 @@ pub fn main() -> u8 {
 
             let _ = HostSys.tray(if s.saved.tray { 1 } else { 0 })
             let said = HostSys.tray_said()
-            if said & 4 != 0 && s.alerted { update(mut s, .Go { page: .News }) }
+            if said & 4 != 0 {
+                if s.alert_page is .Some(page) {
+                    s.alert_page = .None
+                    update(mut s, .Go { page })
+                }
+            }
             if said & 2 != 0 { r.request_quit() }
             if said & 1 != 0 || s.hidden && !s.saved.tray {
                 s.hidden = false

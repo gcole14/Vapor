@@ -132,7 +132,10 @@ fn top_bar(s: State, mut v: ui.View<Msg>, full: f32) {
             account(s, mut v, roomy)
         }
         v.row("mid", ui.Box { h: .Fixed(BAR), justify: .Center, gap: nav_gap(full) }) { mut v =>
-            for p in PAGES { nav_item(mut v, p.label(), page_icon(p), if full >= NAMED { p.label() } else { "" }, s.page == p, p == .News && news_waiting(s), 0.0, .Go { page: p }) }
+            for p in PAGES {
+                let badge = p == .News && news_waiting(s) || p == .Downloads && downloads_waiting(s)
+                nav_item(mut v, p.label(), page_icon(p), if full >= NAMED { p.label() } else { "" }, s.page == p, badge, 0.0, .Go { page: p })
+            }
         }
     }
 }
@@ -303,8 +306,13 @@ fn hit_row(s: State, mut v: ui.View<Msg>, n: u64, g: Game, w: f32) {
             words(mut v, "from", if g.played_at > 0 { "${Source.label(g.source)}  •  Played ${s.when(g.played_at)}" } else { Source.label(g.source) }, 13.0, REGULAR, FAINT)
         }
         v.space()
+        let down = s.download_of(g.key)
         if on { key_cap(mut v, "enter", if g.installed { "Enter to play" } else { "Enter to install" }) }
-        else if !g.installed { words(mut v, "note", "Not installed", 13.0, REGULAR, FAINT) }
+        else if down is .Some(d) {
+            if d.running { words(mut v, "note", "${if g.installed { "Updating" } else { "Downloading" }} ${d.percent()}%", 13.0, MEDIUM, CYAN) }
+            else if d.needs_update() { words(mut v, "note", "Update available", 13.0, MEDIUM, CYAN) }
+            else if !g.installed { words(mut v, "note", "In downloads", 13.0, REGULAR, DIM) }
+        } else if !g.installed { words(mut v, "note", "Not installed", 13.0, REGULAR, FAINT) }
     }
 }
 
