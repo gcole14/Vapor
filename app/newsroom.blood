@@ -1,0 +1,551 @@
+/// Decides whose news to follow, keeps it fresh, and says when something new is worth telling.
+namespace vapor
+
+/// The parts of the News page.
+@derive(Copy, Eq, Show)
+pub enum NewsTab { All, Patches, Deals, Free, Releases }
+
+pub const NEWS_TABS: [NewsTab; 5] = [NewsTab.All, NewsTab.Patches, NewsTab.Deals, NewsTab.Free, NewsTab.Releases]
+
+pub fn NewsTab.label(t: NewsTab) -> str {
+    match t {
+        .All => "All"
+        .Patches => "Patch notes"
+        .Deals => "Deals"
+        .Free => "Free games"
+        .Releases => "New releases"
+    }
+}
+
+/// What Vapor tells about by itself.
+@derive(Copy, Eq, Show)
+pub enum Tell { Free, Sales, Wishlist, Patches, Popular }
+
+pub const TELLS: [Tell; 5] = [Tell.Free, Tell.Sales, Tell.Wishlist, Tell.Patches, Tell.Popular]
+
+/// Something Vapor has seen, so that it is only told once. An `id` without a slash marks a source
+/// that has been looked at before.
+@derive(std.Json)
+pub struct Told {
+    pub id: str
+    /// When it was last there.
+    pub at: u64
+}
+
+priv const DAY_LONG: u64 = 86400
+/// How often to look, in seconds.
+pub const NEWS_EVERY: u64 = 1800
+/// Something that was gone for this long is news again.
+priv const FORGET: u64 = 14 * DAY_LONG
+/// Vapor may have been closed for weeks, and then old stories are only listed.
+priv const TOO_OLD: u64 = 3 * DAY_LONG
+priv const MOST_GAMES: u64 = 12
+priv const MOST_WISHES: u64 = 400
+/// Stories about one game among everything else.
+priv const MOST_ABOUT: u64 = 3
+/// Reviews on Steam that make a game well known.
+priv const KNOWN: u64 = 2000
+/// So many well known games at once means that a sale has started.
+priv const SALE_STARTS: u64 = 12
+/// Between two alerts about popular games.
+priv const POPULAR_EVERY: u64 = 20 * 3600
+/// Between two alerts that are waiting, so that each can be read.
+priv const ALERT_GAP: u64 = 9
+
+/// Topics that can be followed without having the game.
+pub fn offered() -> Vec<Topic> {
+    [
+        Topic { key: "riot:league_of_legends", name: "League of Legends", press: .League }
+        Topic { key: "steam:1422450", name: "Deadlock", press: .App { id: 1422450 } }
+        Topic { key: "riot:valorant", name: "VALORANT", press: .Valorant }
+        Topic { key: "riot:teamfighttactics", name: "Teamfight Tactics", press: .Tactics }
+        Topic { key: "steam:730", name: "Counter-Strike 2", press: .App { id: 730 } }
+        Topic { key: "steam:570", name: "Dota 2", press: .App { id: 570 } }
+        Topic { key: "blizzard", name: "Blizzard games", press: .Blizzard }
+        Topic { key: "minecraft", name: "Minecraft: Java Edition", press: .Minecraft }
+        Topic { key: "rsi", name: "Star Citizen", press: .Rsi }
+        Topic { key: "ea", name: "Electronic Arts", press: .Ea }
+    ]
+}
+
+/// The topic that tells about a game, or "" when none does.
+priv fn topic_of(g: Game) -> str {
+    match g.source {
+        .Steam => g.key.clone()
+        .Riot => g.key.split(".")[0].clone()
+        .Blizzard => "blizzard"
+        .Epic => ""
+        // EA's own page is mostly about the company, so it is only read when asked for.
+        .Ea => ""
+        .Minecraft => if g.key == "minecraft:java" { "minecraft" } else { "" }
+        .Rsi => "rsi"
+    }
+}
+
+/// Games to tell about: the ones played or installed lately, and those chosen in Settings.
+pub fn followed(s: State) -> Vec<Topic> {
+    let out: Vec<Topic> = []
+    let known = offered()
+    for t in known { if s.saved.follow.contains(t.key) { out.push(t.clone()) } }
+    let games: u64 = 0
+    for ix in recent_games_here(s, s.games.len()) {
+        let g = s.games[ix]
+        let key = topic_of(g)
+        if key.is_empty() || s.saved.muted.contains(key) || out.any({ t => t.key == key }) { continue }
+        let mine = false
+        for t in known { if t.key == key { out.push(t.clone()); mine = true } }
+        if mine || g.app() == 0 || games >= MOST_GAMES { continue }
+        games += 1
+        out.push(Topic { key: move key, name: g.name.clone(), press: .App { id: g.app() } })
+    }
+    out
+}
+
+/// Everything to ask about: the stores as well as the games.
+pub fn topics(s: State) -> Vec<Topic> {
+    let out = [Topic { key: "shop", name: "Steam", press: .Shop }, Topic { key: "epic", name: "Epic Games", press: .EpicFree }]
+    for t in followed(s) { out.push(t.clone()) }
+    out
+}
+
+/// Starts or stops following a topic.
+pub fn follow(mut s: State, key: str) {
+    let on = followed(s).any({ t => t.key == key })
+    s.saved.follow.retain { k => k != key }
+    s.saved.muted.retain { k => k != key }
+    if on {
+        s.saved.muted.push(key.clone())
+        s.stories.retain { x => x.topic != key }
+        // Following it again later starts from what is there then.
+        s.saved.told.retain { t => t.id != key && !t.id.starts_with("$key/") }
+    } else {
+        s.saved.follow.push(key.clone())
+        for t in offered() { if t.key == key { ask_topic(mut s, t) } }
+    }
+    s.acts.push(.Save)
+}
+
+// ----------------------------------------------------------------------------------- loading
+
+pub fn is_news(j: Job) -> bool { j is .Press(_) || j == .Wishes || j is .Popular(_) || j is .Bargains(_) || j is .Prices(_) }
+
+priv fn waiting(s: State, prices: bool) -> bool {
+    let any = false
+    s.jobs.for_each { _, j => if is_news(j) && (prices || !(j is .Prices(_))) { any = true } }
+    any
+}
+
+pub fn State.reading(s: State) -> bool { waiting(s, true) }
+
+priv fn ask_topic(mut s: State, t: Topic) {
+    s.read_at.insert(t.key.clone(), s.now)
+    fetch(mut s, .Press { key: t.key.clone() }, news_url(t.press, s.country), "")
+}
+
+/// Asks every source. `all` includes the ones that were asked a short while ago.
+pub fn load_news(mut s: State, all: bool) {
+    if s.reading() { return }
+    s.news_at = s.now + NEWS_EVERY
+    s.missing = []
+    s.prices_due = true
+    for t in topics(s) {
+        let last = s.read_at.lookup_str(t.key) ?? 0
+        if !all && last != 0 && s.now < last + t.press.rest() { continue }
+        ask_topic(mut s, t)
+    }
+    if s.signed_in() { fetch(mut s, .Wishes, wishlist_url(s.saved.steam_id, s.key), "") }
+    fetch(mut s, .Popular { which: 0 }, list_of(s.country, "specials=1&filter=topsellers", 25), "")
+    fetch(mut s, .Popular { which: 1 }, list_of(s.country, "filter=topsellers", 50), "")
+    fetch(mut s, .Popular { which: 2 }, list_of(s.country, "filter=popularnew&sort_by=Released_DESC", 25), "")
+    s.bargains_next = []
+    for which in 0..2u64 { fetch(mut s, .Bargains { which }, bargains_url(which), "") }
+}
+
+/// Store games that wait for a better price: Steam's wishlist and what was saved for later.
+pub fn wishes(s: State) -> Vec<u64> {
+    let out = s.wish.clone()
+    for id in s.saved.kept { if !out.contains(id) { out.push(id) } }
+    out.truncate(MOST_WISHES)
+    out
+}
+
+priv fn ask_prices(mut s: State) {
+    s.prices_due = false
+    let want = wishes(s)
+    for ids in s.popular { for id in ids { if !want.contains(id) { want.push(id) } } }
+    // Only for their pictures.
+    for b in known_bargains(s) { if b.app != 0 && !want.contains(b.app) && s.item(b.app) is .None { want.push(b.app) } }
+    let batch: Vec<u64> = []
+    for id in want {
+        batch.push(id)
+        if batch.len() == ITEMS_AT_ONCE {
+            let full = std.mem.take(mut batch)
+            ask_some(mut s, move full)
+        }
+    }
+    if !batch.is_empty() { ask_some(mut s, move batch) }
+}
+
+priv fn ask_some(mut s: State, move ids: Vec<u64>) {
+    let url = prices_url(s.country, ids.view_of())
+    fetch(mut s, .Prices { ids: move ids }, move url, "")
+}
+
+/// Takes in today's price. What Vapor already knew about the game is kept, because this answer
+/// leaves out its pictures.
+priv fn reprice(mut s: State, i: Item) {
+    let new = i.clone()
+    if s.item(i.id) is .Some(old) {
+        new.shots = old.shots.clone()
+        new.tags = old.tags.clone()
+    }
+    s.items.insert(i.id, move new)
+}
+
+/// Files the reply to one of the requests above.
+pub fn news_reply(mut s: State, job: Job, ok: bool, body: Vec<u8>) {
+    match job {
+        .Press { key } => {
+            for t in topics(s) {
+                if t.key != key { continue }
+                let found: Vec<Story> = if ok { read_news(body.view_of(), t, s.now) catch { std.json.Bad { .. } => [] } } else { [] }
+                // Epic can have nothing to give away. Anywhere else, nothing means that it went wrong.
+                if !ok || found.is_empty() && t.press != .EpicFree {
+                    s.missing.push(t.name.clone())
+                    // Ask again at the next turn, however long this source is left alone otherwise.
+                    let _ = s.read_at.remove(t.key)
+                    continue
+                }
+                let ids: Vec<str> = []
+                for x in found { if x.at <= s.now { ids.push(x.id.clone()) } }
+                let new = fresh(mut s, t.key, ids)
+                for x in found { if new.contains(x.id) && x.at + TOO_OLD > s.now { s.fresh_stories.push(x.clone()) } }
+                s.stories.retain { x => x.topic != t.key }
+                for x in found { s.stories.push(x.clone()) }
+            }
+            s.stories.sort_by { a, b => if a.at != b.at { b.at.cmp(a.at) } else { a.id.cmp(b.id) } }
+        }
+        .Wishes => {
+            if ok { s.wish = wishlist_ids(body.view_of()) catch { std.json.Bad { .. } => [] } } else { s.missing.push("your wishlist") }
+            s.wish_known = ok
+        }
+        .Popular { which } => {
+            let ids: Vec<u64> = if ok { list_ids(body.view_of()) catch { std.json.Bad { .. } => [] } } else { [] }
+            if ids.is_empty() { s.missing.push("Steam's lists") } else { s.popular[which] = move ids }
+        }
+        .Bargains { which: _ } => {
+            let more: Vec<Bargain> = if ok { bargains(body.view_of()) catch { std.json.Bad { .. } => [] } } else { [] }
+            if more.is_empty() { s.missing.push("Epic's discounts") }
+            for b in more { if !s.bargains_next.any({ x => x.title == b.title }) { s.bargains_next.push(b.clone()) } }
+        }
+        .Prices { ids: _ } => {
+            let more: Vec<Item> = if ok { store_items(body.view_of()) catch { std.json.Bad { .. } => [] } } else { [] }
+            for i in more { reprice(mut s, i) }
+        }
+        _ => {}
+    }
+    if waiting(s, false) { return }
+    if s.prices_due {
+        if !s.bargains_next.is_empty() {
+            s.bargains = std.mem.take(mut s.bargains_next)
+            s.bargains.sort_by { a, b => b.fans.cmp(a.fans) }
+        }
+        ask_prices(mut s)
+    }
+    if !s.reading() { settle(mut s) }
+}
+
+// ------------------------------------------------------------------------------------ alerts
+
+/// Notes what a source shows now, and gives back what wasn't there before. The first look at a
+/// source gives nothing back, because then everything would be new.
+pub fn fresh(mut s: State, source: str, ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let first = !s.saved.told.any({ t => t.id == source })
+    if first {
+        s.saved.told.push(Told { id: source.clone(), at: s.now })
+        s.told_changed = true
+    }
+    for id in ids {
+        let known = false
+        for i in 0..s.saved.told.len() {
+            if s.saved.told[i].id != id { continue }
+            known = true
+            // Once a day is enough, because each change is written to disk.
+            if s.saved.told[i].at + DAY_LONG < s.now {
+                s.saved.told[i].at = s.now
+                s.told_changed = true
+            }
+        }
+        if known { continue }
+        s.saved.told.push(Told { id: id.clone(), at: s.now })
+        s.told_changed = true
+        if !first { out.push(id.clone()) }
+    }
+    let now = s.now
+    let lead = "$source/"
+    s.saved.told.retain { t => !t.id.starts_with(lead) || t.at + FORGET > now }
+    out
+}
+
+/// "A, B and 3 more".
+pub fn list_names(names: Vec<str>, most: u64) -> str {
+    let n = names.len()
+    if n == 0 { return "" }
+    if n == 1 { return names[0].clone() }
+    let shown = if n <= most { n - 1 } else { most }
+    let out = names[0].clone()
+    for i in 1..shown { out.push(", ${names[i]}") }
+    if n <= most { "$out and ${names[n - 1]}" } else { "$out and ${n - shown} more" }
+}
+
+pub fn State.tells(s: State, t: Tell) -> bool {
+    match t {
+        .Free => s.saved.tell_free
+        .Sales => s.saved.tell_sales
+        .Wishlist => s.saved.tell_wishlist
+        .Patches => s.saved.tell_patches
+        .Popular => s.saved.tell_popular
+    }
+}
+
+priv fn alert(mut s: State, t: Tell, move text: str) { if s.tells(t) { s.alerts.push(move text) } }
+
+priv fn off(name: str, percent: u64) -> str { "${split_title(name).0} ($percent% off)" }
+
+/// Everything has answered, so says what is new.
+priv fn settle(mut s: State) {
+    wish_alerts(mut s)
+    let news = std.mem.take(mut s.fresh_stories)
+    let free: Vec<Story> = []
+    let patched: Vec<Story> = []
+    for x in news {
+        if x.kind == .Free { free.push(x.clone()) }
+        if x.kind == .Patch { patched.push(x.clone()) }
+        // A sale inside one game is listed, but isn't a sale at a launcher.
+        if x.kind == .Sale && !x.topic.starts_with("steam:") { alert(mut s, .Sales, if x.title.contains(x.from) { x.title.clone() } else { "${x.from}: ${x.title}" }) }
+    }
+    if free.len() == 1 { alert(mut s, .Free, "${free[0].title} is free on Epic Games until ${day_and_time(s.wall(s.now), s.wall(free[0].until))}") }
+    if free.len() > 1 {
+        let names: Vec<str> = []
+        for x in free { names.push(x.title.clone()) }
+        alert(mut s, .Free, "Free on Epic Games: ${list_names(names, 3)}")
+    }
+    if patched.len() == 1 { alert(mut s, .Patches, if patched[0].title.contains(patched[0].from) { patched[0].title.clone() } else { "${patched[0].from}: ${patched[0].title}" }) }
+    if patched.len() > 1 {
+        let names: Vec<str> = []
+        for x in patched { if !names.contains(x.from) { names.push(x.from.clone()) } }
+        alert(mut s, .Patches, "New updates for ${list_names(names, 3)}")
+    }
+    epic_alerts(mut s)
+    popular_alerts(mut s)
+    if s.told_changed {
+        s.told_changed = false
+        s.acts.push(.Save)
+    }
+}
+
+/// A discount on a wished-for game, in one shop.
+priv struct Offer { app: u64, percent: u64, id: str, text: str }
+
+priv fn wish_alerts(mut s: State) {
+    let mine = wishes(s)
+    // An empty answer can also mean that the wishlist is hidden, and then there is nothing to note.
+    if mine.is_empty() { return }
+    let offers: Vec<Offer> = []
+    let ids: Vec<str> = []
+    let out_now: Vec<Offer> = []
+    for id in mine {
+        let .Some(i) = s.item(id) else { continue }
+        if i.percent_off > 0 { offers.push(Offer { app: id, percent: i.percent_off, id: "wish/$id/${i.percent_off}", text: off(i.name, i.percent_off) }) }
+        if !i.coming && i.released <= s.now && i.released + TOO_OLD > s.now {
+            out_now.push(Offer { app: id, percent: 0, id: "wish/$id/out", text: split_title(i.name).0.clone() })
+        }
+    }
+    for b in s.bargains {
+        if b.app == 0 || !mine.contains(b.app) { continue }
+        offers.push(Offer { app: b.app, percent: b.percent_off, id: "wish/${b.app}/epic${b.percent_off}", text: "${split_title(b.title).0} (${b.percent_off}% off at Epic)" })
+    }
+    // Steam's offer was put first, so it stays ahead of an equal one at Epic.
+    offers.sort_by { a, b => b.percent.cmp(a.percent) }
+    for o in offers { ids.push(o.id.clone()) }
+    for o in out_now { ids.push(o.id.clone()) }
+    let new = fresh(mut s, "wish", ids)
+    let cheaper: Vec<str> = []
+    let ready: Vec<str> = []
+    let seen: Vec<u64> = []
+    for o in offers {
+        // A game counts once, with its best offer. A lesser one isn't worth telling.
+        if seen.contains(o.app) { continue }
+        seen.push(o.app)
+        if new.contains(o.id) { cheaper.push(o.text.clone()) }
+    }
+    for o in out_now { if new.contains(o.id) { ready.push(o.text.clone()) } }
+    if !cheaper.is_empty() { alert(mut s, .Wishlist, "On sale from your wishlist: ${list_names(cheaper, 3)}") }
+    if !ready.is_empty() { alert(mut s, .Wishlist, "Out now from your wishlist: ${list_names(ready, 3)}") }
+}
+
+/// Epic's discounts on well known games, the best known first.
+pub fn known_bargains(s: State) -> Vec<Bargain> {
+    let out: Vec<Bargain> = []
+    for b in s.bargains { if b.fans >= KNOWN { out.push(b.clone()) } }
+    out
+}
+
+/// Epic doesn't announce its sales where other apps can read it. Many new discounts at the same
+/// time give one away.
+priv fn epic_alerts(mut s: State) {
+    let list = known_bargains(s)
+    if list.is_empty() { return }
+    let ids: Vec<str> = []
+    for b in list { ids.push("bargain/${b.title}") }
+    let new = fresh(mut s, "bargain", ids)
+    if new.len() < SALE_STARTS { return }
+    let names: Vec<str> = []
+    for b in list { if new.contains("bargain/${b.title}") { names.push(off(b.title, b.percent_off)) } }
+    alert(mut s, .Sales, "Epic Games has a sale: ${list_names(names, 2)}")
+}
+
+priv fn State.owns(s: State, id: u64) -> bool { find_game(s, "steam:$id") is .Some(_) }
+
+/// Popular games on sale that aren't owned.
+pub fn hot_deals(s: State, most: u64) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in shelf_items(s, s.popular[0], 50) { if out.len() < most && i.percent_off > 0 && !s.owns(i.id) { out.push(i.clone()) } }
+    out
+}
+
+/// Games that came out in the last `days` days, the best sellers first. `sellers` leaves out the
+/// ones that are only new.
+pub fn new_games(s: State, days: u64, sellers: bool) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for which in 1..if sellers { 2u64 } else { 3u64 } {
+        for i in shelf_items(s, s.popular[which], 50) {
+            if !i.coming && i.released > 0 && i.released <= s.now && i.released + days * DAY_LONG > s.now && !out.any({ x => x.id == i.id }) { out.push(i.clone()) }
+        }
+    }
+    out
+}
+
+/// The lists of popular games change all day, so this speaks at most once a day.
+priv fn popular_alerts(mut s: State) {
+    if !s.saved.tell_popular || s.now < s.saved.popular_at + POPULAR_EVERY { return }
+    let ids: Vec<str> = []
+    let texts: Vec<str> = []
+    let mine = wishes(s)
+    for i in hot_deals(s, 10) {
+        if mine.contains(i.id) { continue }
+        ids.push("hot/${i.id}")
+        texts.push(off(i.name, i.percent_off))
+    }
+    let new = fresh(mut s, "hot", ids)
+    let cheap: Vec<str> = []
+    for n in 0..ids.len() { if new.contains(ids[n]) { cheap.push(texts[n].clone()) } }
+    if !cheap.is_empty() { alert(mut s, .Popular, "Popular games on sale: ${list_names(cheap, 3)}") }
+    ids = []
+    texts = []
+    for i in new_games(s, 14, true) {
+        if s.owns(i.id) || mine.contains(i.id) || ids.len() >= 10 { continue }
+        ids.push("new/${i.id}")
+        texts.push(split_title(i.name).0.clone())
+    }
+    let out = fresh(mut s, "new", ids)
+    let names: Vec<str> = []
+    for n in 0..ids.len() { if out.contains(ids[n]) { names.push(texts[n].clone()) } }
+    if !names.is_empty() { alert(mut s, .Popular, "Popular and new: ${list_names(names, 3)}") }
+    if cheap.is_empty() && names.is_empty() { return }
+    s.saved.popular_at = s.now
+    s.told_changed = true
+}
+
+/// Called every turn of the main loop.
+pub fn tend_news(mut s: State) {
+    if s.news_at != 0 && s.now >= s.news_at { load_news(mut s, false) }
+    if s.alerts.is_empty() || s.now < s.alert_at || !s.note.is_empty() { return }
+    let text = s.alerts.remove(0) catch { std.NotFound { .. } => return }
+    s.alert_at = s.now + ALERT_GAP
+    s.acts.push(.Alert { text: move text })
+}
+
+// ---------------------------------------------------------------------------------- the page
+
+/// A launcher's sale that is still on. Without a last day it counts for a week.
+priv fn on_now(s: State, x: Story) -> bool { x.at <= s.now && if x.until > 0 { x.until > s.now } else { x.kind == .Sale && x.at + 7 * DAY_LONG > s.now } }
+
+/// Giveaways and launchers' sales that are on now, for the top of the page.
+pub fn happening(s: State) -> Vec<Story> {
+    let out: Vec<Story> = []
+    for x in s.stories { if x.kind == .Free && on_now(s, x) { out.push(x.clone()) } }
+    // Steam's own sales are the largest, so they come before the other launchers'.
+    for steam in [true, false] {
+        for x in s.stories {
+            if x.kind != .Sale || (x.topic == "shop") != steam || x.topic.starts_with("steam:") || !on_now(s, x) { continue }
+            // The latest from each.
+            if !out.any({ y => y.kind == .Sale && y.topic == x.topic }) { out.push(x.clone()) }
+        }
+    }
+    out
+}
+
+/// The first `most` of those. One of them is a sale when there is one, however many games are free.
+pub fn headlines(s: State, most: u64) -> Vec<Story> {
+    let all = happening(s)
+    let out: Vec<Story> = []
+    let sales: u64 = 0
+    for x in all { if x.kind == .Sale { sales += 1 } }
+    let gifts = if sales > 0 && most > 1 { most - 1 } else { most }
+    for x in all { if x.kind == .Free && out.len() < gifts || x.kind == .Sale && out.len() < most { out.push(x.clone()) } }
+    out
+}
+
+/// Games that Epic will give away next.
+pub fn coming_free(s: State) -> Vec<Story> {
+    let out: Vec<Story> = []
+    for x in s.stories { if x.kind == .Free && x.at > s.now { out.push(x.clone()) } }
+    out
+}
+
+/// Stories for a tab, newest first. The first tab leaves out the first `top` headlines, which stand
+/// above it, and all but the latest few about each game.
+pub fn stories_for(s: State, tab: NewsTab, top: u64) -> Vec<Story> {
+    let out: Vec<Story> = []
+    let above: Vec<Story> = if tab == .All { headlines(s, top) } else { [] }
+    let oldest = 86400 * if tab == .All { 60 } else { 180 }
+    for x in s.stories {
+        if x.at > s.now || x.at + oldest < s.now || x.kind == .Free { continue }
+        let fits = match tab { .All => !above.any({ y => y.id == x.id }) && count_about(out, x.from) < MOST_ABOUT, .Patches => x.kind == .Patch, .Deals => x.kind == .Sale, .Free | .Releases => false }
+        if fits { out.push(x.clone()) }
+    }
+    out
+}
+
+priv fn count_about(list: Vec<Story>, from: str) -> u64 {
+    let n: u64 = 0
+    for x in list { if x.from == from { n += 1 } }
+    n
+}
+
+/// Games on the wishlist that are on sale, the largest cut first.
+pub fn wish_deals(s: State) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for id in wishes(s) { if s.item(id) is .Some(i) { if i.percent_off > 0 && !i.name.is_empty() { out.push(i.clone()) } } }
+    out.sort_by { a, b => if a.percent_off != b.percent_off { b.percent_off.cmp(a.percent_off) } else { a.id.cmp(b.id) } }
+    out
+}
+
+/// Whether something came in since the page was last open.
+pub fn news_waiting(s: State) -> bool { s.page != .News && s.stories.any({ x => x.kind != .News && x.at > s.saved.news_seen && x.at <= s.now }) }
+
+/// A story's own picture, or its game's.
+pub fn story_src(s: State, x: Story) -> str {
+    let broken = s.art.lookup_str(x.image) is .Some(.Failed)
+    if !x.image.is_empty() && !broken { return x.image.clone() }
+    if find_game(s, x.topic) is .Some(i) { return wide_of(s, s.games[i]) }
+    if !x.topic.starts_with("steam:") { return "" }
+    let .Some(i) = s.item(std.text.parse_u64(x.topic[6..]) ?? 0) else { return "" }
+    if i.wide.is_empty() { i.header.clone() } else { i.wide.clone() }
+}
+
+pub fn bargain_src(s: State, b: Bargain) -> str {
+    if s.item(b.app) is .Some(i) { if i.wide.is_empty() { i.header.clone() } else { i.wide.clone() } } else { b.image.clone() }
+}

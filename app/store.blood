@@ -9,8 +9,10 @@ priv const ASSETS: str = "https://shared.akamai.steamstatic.com/store_item_asset
 pub const LISTS: [(str, str); 3] = [("Trending now", "filter=topsellers"), ("On sale", "specials=1&filter=topsellers"), ("Coming soon", "filter=popularcomingsoon")]
 
 /// `country` is a two-letter country code. Category 998 is games, without hardware or add-ons.
-pub fn list_url(country: str, which: str) -> str {
-    "$STORE/search/results/?$which&category1=998&json=1&start=0&count=25&l=english&cc=$country"
+pub fn list_url(country: str, which: str) -> str { list_of(country, which, 25) }
+
+pub fn list_of(country: str, which: str, count: u64) -> str {
+    "$STORE/search/results/?$which&category1=998&json=1&start=0&count=$count&l=english&cc=$country"
 }
 
 pub fn search_url(country: str, term: str) -> str {
@@ -22,13 +24,18 @@ pub fn search_url(country: str, term: str) -> str {
 pub fn tags_url() -> str { "$STORE/tagdata/populartags/english" }
 
 /// Asks about up to `ITEMS_AT_ONCE` games. `country` decides the prices.
-pub fn items_url(country: str, ids: [u64]) -> str {
+pub fn items_url(country: str, ids: [u64]) -> str { ask_store(country, ids, ",\"include_tag_count\":4,\"include_screenshots\":true") }
+
+/// The same without what only a game's own page shows.
+pub fn prices_url(country: str, ids: [u64]) -> str { ask_store(country, ids, "") }
+
+priv fn ask_store(country: str, ids: [u64], more: str) -> str {
     let q = "{\"ids\":["
     for i in 0..ids.len() {
         if i > 0 { q.push(",") }
         q.push("{\"appid\":${ids[i]}}")
     }
-    q.push("],\"context\":{\"language\":\"english\",\"country_code\":\"$country\"},\"data_request\":{\"include_assets\":true,\"include_release\":true,\"include_tag_count\":4,\"include_screenshots\":true,\"include_basic_info\":true}}")
+    q.push("],\"context\":{\"language\":\"english\",\"country_code\":\"$country\"},\"data_request\":{\"include_assets\":true,\"include_release\":true,\"include_basic_info\":true$more}}")
     let s = SHOP_API.clone()
     std.enc.push_percent(mut s, q, .Component)
     s

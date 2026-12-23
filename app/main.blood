@@ -70,6 +70,7 @@ pub fn main() -> u8 {
 
             let _ = HostSys.tray(if s.saved.tray { 1 } else { 0 })
             let said = HostSys.tray_said()
+            if said & 4 != 0 && s.alerted { update(mut s, .Go { page: .News }) }
             if said & 2 != 0 { r.request_quit() }
             if said & 1 != 0 || s.hidden && !s.saved.tray {
                 s.hidden = false
@@ -95,7 +96,7 @@ pub fn main() -> u8 {
             if changed { r.invalidate(ui.app.MAIN) }
         }
         HostSys.chat_close()
-        let _ = HostSys.tray(0)
+        let _ = HostSys.tray(-1)
         0
     }
 }

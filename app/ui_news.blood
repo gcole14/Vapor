@@ -1,0 +1,330 @@
+/// News: what is new in the games you follow, and what is on sale or free.
+namespace vapor
+
+fn news_page(s: State, mut v: ui.View<Msg>, full: f32) {
+    let w = full - SIDE * 2.0
+    v.col("body", ui.Box { gap: 30.0, pad: ui.Insets { left: SIDE, top: 34.0, right: SIDE, bottom: 0.0 } }) { mut v =>
+        news_head(s, mut v)
+        match s.news_tab {
+            .All => news_all(s, mut v, w)
+            .Patches => {
+                let list = stories_for(s, .Patches, 0)
+                if list.is_empty() { nothing(s, mut v, "No patch notes yet", "Patch notes show up here for the games you play, and for the ones you follow in Settings.") }
+                else { story_list(s, mut v, list, std.num.min(w, 1100.0)) }
+            }
+            .Deals => news_deals(s, mut v, w)
+            .Free => news_free(s, mut v, w)
+            .Releases => {
+                let new = new_games(s, 30, false)
+                if new.is_empty() { nothing(s, mut v, "No new releases to show", "Popular games from the last month show up here.") }
+                else { item_rows(s, mut v, new, std.num.min(new.len(), NEW_CARDS), columns(w), w) }
+            }
+        }
+    }
+}
+
+fn columns(w: f32) -> u64 { if w >= 1240.0 { 5 } else if w >= 900.0 { 4 } else { 3 } }
+
+fn news_head(s: State, mut v: ui.View<Msg>) {
+    v.col("head", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            words(mut v, "t", "News", 40.0, DISPLAY, TEXT)
+            v.space()
+            if s.reading() { words(mut v, "busy", "Looking for news…", 14.0, REGULAR, FAINT) } else { btn(mut v, "again", I_REFRESH, "Refresh", .Quiet, .ReloadNews) }
+            btn(mut v, "choose", I_FILTER, "Choose games", .Quiet, .OpenSection { section: .News })
+        }
+        v.row("tabs", ui.Box { gap: 26.0 }) { mut v =>
+            for t in NEWS_TABS {
+                let here = s.news_tab == t
+                let st = v.style(ui.Style { hover_opacity: .Some(0.75) })
+                let mark = v.style(ui.Style { bg: .Some(if here { tone(CYAN) } else { ui.Color.clear() }), radius: 2.0 })
+                let face = if here { SEMI } else { REGULAR }
+                let wide = v.measure_text(t.label(), ui.Font.sized(17.0, face)) + 16.0
+                v.col(t.label(), ui.Box { w: .Fixed(wide), h: .Fixed(42.0), align: .Center, justify: .End, gap: 12.0, style: st }) { mut v =>
+                    v.on_click(.ShowNews { tab: t })
+                    words(mut v, "t", t.label(), 17.0, face, TEXT)
+                    v.rect("mark", ui.Box { h: .Fixed(4.0), style: mark })
+                }
+            }
+        }
+        rule(mut v, "line")
+        if !s.missing.is_empty() && !s.reading() {
+            let names: Vec<str> = []
+            for n in s.missing { if !names.contains(n) { names.push(n.clone()) } }
+            words(mut v, "missing", "Vapor couldn't reach ${list_names(names, 3)}. It will try again.", 14.0, REGULAR, AMBER)
+        }
+    }
+}
+
+/// Shown in place of an empty list, once everything has answered.
+fn nothing(s: State, mut v: ui.View<Msg>, title: str, why: str) {
+    if s.reading() { words(mut v, "wait", "Loading…", 16.0, REGULAR, DIM) } else { empty_state(mut v, "none", title, why) }
+}
+
+fn kind_look(k: StoryKind) -> (str, str, u32) {
+    match k {
+        .News => (I_NEWS, "News", DIM)
+        .Patch => (I_WRENCH, "Update", 0x9DB8FF)
+        .Sale => (I_TAG, "Sale", CYAN)
+        .Free => (I_GIFT, "Free", 0x7BE88E)
+    }
+}
+
+/// What kind of story it is, and whom it is about.
+fn story_tag(mut v: ui.View<Msg>, x: Story, note: str, w: f32) {
+    let (glyph, label, rgb) = kind_look(x.kind)
+    v.row("tag", ui.Box { w: .Fixed(w), gap: 8.0, align: .Center }) { mut v =>
+        sym(mut v, "i", glyph, 14.0, rgb)
+        words(mut v, "k", label, 13.0, SEMI, rgb)
+        let used = v.measure_text(label, ui.Font.sized(13.0, SEMI)) + v.measure_text(note, ui.Font.sized(13.0, REGULAR)) + 60.0
+        line(mut v, "from", x.from, w - used, 13.0, MEDIUM, TEXT)
+        if !note.is_empty() { words(mut v, "note", note, 13.0, REGULAR, FAINT) }
+    }
+}
+
+fn story_art(s: State, mut v: ui.View<Msg>, x: Story, w: f32, h: f32) {
+    let src = story_src(s, x)
+    if is_ready(s, src) { art(mut v, "art", s, src, w, h, 11.0) } else { no_art(mut v, "art", w, h, 11.0) }
+}
+
+// -------------------------------------------------------------------------------- everything
+
+fn news_all(s: State, mut v: ui.View<Msg>, w: f32) {
+    let cols: u64 = if w >= 1000.0 { 3 } else { 2 }
+    let epic = known_bargains(s)
+    // Epic's discounts keep a place when there is room, because nobody announces them.
+    let places = if cols == 3 && !epic.is_empty() { 2 } else { cols }
+    let top = headlines(s, places)
+    if !top.is_empty() || !epic.is_empty() {
+        let gap: f32 = 16.0
+        let cw = (w - gap * (cols - 1).to_f32()) / cols.to_f32()
+        v.col("now", ui.Box { gap: 16.0 }) { mut v =>
+            title(mut v, "t", "Happening now")
+            v.row("cards", ui.Box { gap }) { mut v =>
+                for n in 0..top.len() { story_card(s, mut v, n, top[n], cw) }
+                if !epic.is_empty() && top.len() < cols { epic_card(s, mut v, 9, epic, cw) }
+            }
+        }
+    }
+    let beside = w >= 1000.0
+    let rail: f32 = if beside { std.num.min(w * 0.29, 400.0) } else { w }
+    let left = if beside { w - rail - 61.0 } else { w }
+    if beside {
+        v.row("cols", ui.Box {}) { mut v =>
+            news_feed(s, mut v, left, places)
+            v.spacer("g1", .Fixed(30.0), .Fixed(1.0))
+            upright(mut v, "split", 1100.0)
+            v.spacer("g2", .Fixed(30.0), .Fixed(1.0))
+            news_rail(s, mut v, rail)
+        }
+    } else {
+        news_rail(s, mut v, rail)
+        news_feed(s, mut v, left, places)
+    }
+}
+
+fn news_feed(s: State, mut v: ui.View<Msg>, w: f32, top: u64) {
+    v.col("feed", ui.Box { w: .Fixed(w), gap: 18.0 }) { mut v =>
+        title(mut v, "t", "Your games")
+        let list = stories_for(s, .All, top)
+        if list.is_empty() { nothing(s, mut v, "Nothing new yet", "News shows up here for the games you play, and for the ones you follow in Settings.") } else { story_list(s, mut v, list, w) }
+    }
+}
+
+fn until_note(s: State, x: Story) -> str { if x.until > 0 { "until ${day_and_time(s.wall(s.now), s.wall(x.until))}" } else { "" } }
+
+/// A large card for a giveaway or a sale.
+fn story_card(s: State, mut v: ui.View<Msg>, n: u64, x: Story, w: f32) {
+    let st = v.style(ui.Style { hover_opacity: .Some(0.85) })
+    v.col_ix(n, ui.Box { w: .Fixed(w), gap: 9.0, style: st }) { mut v =>
+        v.on_click(.OpenPage { url: x.url.clone() })
+        story_art(s, mut v, x, w, w * 0.5625)
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        story_tag(mut v, x, if x.at > s.now { "from ${day_and_time(s.wall(s.now), s.wall(x.at))}" } else { until_note(s, x) }, w)
+        line(mut v, "title", x.title, w - 6.0, 18.0, SEMI, TEXT)
+    }
+}
+
+/// How many well known games Epic has on sale. Opens the list of them.
+fn epic_card(s: State, mut v: ui.View<Msg>, n: u64, list: Vec<Bargain>, w: f32) {
+    let x = Story { id: "", topic: "", from: "Epic Games", kind: .Sale, title: "${plural(list.len(), "popular game", "popular games")} on sale", url: "", image: bargain_src(s, list[0]) }
+    let st = v.style(ui.Style { hover_opacity: .Some(0.85) })
+    v.col_ix(n, ui.Box { w: .Fixed(w), gap: 9.0, style: st }) { mut v =>
+        v.on_click(.ShowNews { tab: .Deals })
+        story_art(s, mut v, x, w, w * 0.5625)
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        story_tag(mut v, x, "", w)
+        line(mut v, "title", x.title, w - 6.0, 18.0, SEMI, TEXT)
+    }
+}
+
+fn story_list(s: State, mut v: ui.View<Msg>, list: Vec<Story>, w: f32) {
+    let shown = std.num.min(list.len(), s.news_shown)
+    v.col("stories", ui.Box { w: .Fixed(w), gap: 22.0 }) { mut v =>
+        for n in 0..shown { story_row(s, mut v, n, list[n], w) }
+        if list.len() > shown { v.row("more", ui.Box { justify: .Center }) { mut v => btn(mut v, "b", "", "Show more", .Plain, .MoreNews) } }
+    }
+}
+
+fn story_row(s: State, mut v: ui.View<Msg>, n: u64, x: Story, w: f32) {
+    let st = v.style(ui.Style { hover_opacity: .Some(0.85) })
+    let pw = std.num.min(w * 0.34, 236.0)
+    let tw = w - pw - 22.0
+    v.row_ix(n, ui.Box { w: .Fixed(w), gap: 22.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.OpenPage { url: x.url.clone() })
+        story_art(s, mut v, x, pw, pw * 0.5625)
+        v.col("words", ui.Box { w: .Fixed(tw), gap: 8.0 }) { mut v =>
+            story_tag(mut v, x, ago_short(s.now, x.at), tw)
+            line(mut v, "title", x.title, tw, 19.0, SEMI, TEXT)
+            if !x.about.is_empty() { prose(mut v, "about", x.about, 15.0, DIM) }
+        }
+    }
+}
+
+// --------------------------------------------------------------------------------- the side
+
+fn news_rail(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.col("rail", ui.Box { w: .Fixed(w), gap: 30.0 }) { mut v =>
+        v.col("wish", ui.Box { w: .Fixed(w), gap: 14.0 }) { mut v =>
+            let list = wish_deals(s)
+            rail_head(mut v, "Your wishlist", if list.len() > RAIL_ROWS { .Some(.Deals) } else { .None })
+            if list.is_empty() { wish_note(s, mut v) } else { for n in 0..std.num.min(list.len(), RAIL_ROWS) { deal_row(s, mut v, n, list[n], w) } }
+        }
+        let hot = hot_deals(s, RAIL_ROWS)
+        if !hot.is_empty() {
+            v.col("hot", ui.Box { w: .Fixed(w), gap: 14.0 }) { mut v =>
+                rail_head(mut v, "Popular on sale", .Some(.Deals))
+                for n in 0..hot.len() { deal_row(s, mut v, n, hot[n], w) }
+            }
+        }
+        let new = new_games(s, 30, false)
+        if !new.is_empty() {
+            v.col("new", ui.Box { w: .Fixed(w), gap: 14.0 }) { mut v =>
+                rail_head(mut v, "New releases", .Some(.Releases))
+                for n in 0..std.num.min(new.len(), RAIL_ROWS) { deal_row(s, mut v, n, new[n], w) }
+            }
+        }
+    }
+}
+
+fn rail_head(mut v: ui.View<Msg>, name: str, all: Option<NewsTab>) {
+    v.row("head", ui.Box { align: .Center }) { mut v =>
+        words(mut v, "t", name, 21.0, BOLD, TEXT)
+        v.space()
+        if all is .Some(tab) { more_link(mut v, "all", "View all", .ShowNews { tab }) }
+    }
+}
+
+fn deal_row(s: State, mut v: ui.View<Msg>, n: u64, i: Item, w: f32) {
+    let st = v.style(ui.Style { hover_opacity: .Some(0.8) })
+    v.row_ix(n, ui.Box { w: .Fixed(w), gap: 14.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.OpenOffer { id: i.id })
+        item_art(s, mut v, "art", i, 112.0, 63.0, 8.0)
+        v.col("words", ui.Box { w: .Fixed(w - 126.0), gap: 6.0 }) { mut v =>
+            line(mut v, "name", i.name, w - 128.0, 16.0, SEMI, TEXT)
+            price_tag(mut v, i, 15.0)
+        }
+    }
+}
+
+/// Why there are no deals from the wishlist.
+fn wish_note(s: State, mut v: ui.View<Msg>) {
+    let mine = wishes(s).len()
+    if mine > 0 { prose(mut v, "none", if mine == 1 { "The game on your wishlist isn't on sale right now." } else { "None of the $mine games on your wishlist are on sale right now." }, 15.0, DIM) }
+    else if !s.signed_in() {
+        prose(mut v, "none", "Sign in with Steam to see when games on your wishlist go on sale.", 15.0, DIM)
+        v.row("in", ui.Box {}) { mut v => sign_in_button(s, mut v) }
+    }
+    else if s.wish_known { prose(mut v, "none", "Steam shows no games on your wishlist. If there are some, set Game details to Public in Steam's privacy settings. You can also save games for later in Discover.", 15.0, DIM) }
+    else { prose(mut v, "none", if s.reading() || s.news_at == 0 { "Loading…" } else { "Steam didn't share your wishlist this time." }, 15.0, DIM) }
+}
+
+// ----------------------------------------------------------------------------- deals and free
+
+fn news_deals(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.col("wish", ui.Box { gap: 18.0 }) { mut v =>
+        title(mut v, "t", "Your wishlist")
+        let list = wish_deals(s)
+        if list.is_empty() { v.col("none", ui.Box { max_w: 640.0, gap: 14.0 }) { mut v => wish_note(s, mut v) } } else { item_rows(s, mut v, list, std.num.min(list.len(), DEAL_CARDS), columns(w), w) }
+    }
+    let hot = hot_deals(s, DEAL_CARDS)
+    if !hot.is_empty() {
+        v.col("hot", ui.Box { gap: 18.0 }) { mut v =>
+            title(mut v, "t", "Popular on Steam")
+            item_rows(s, mut v, hot, hot.len(), columns(w), w)
+        }
+    }
+    let epic = known_bargains(s)
+    if !epic.is_empty() {
+        v.col("epic", ui.Box { gap: 18.0 }) { mut v =>
+            v.col("head", ui.Box { gap: 6.0 }) { mut v =>
+                title(mut v, "t", "Popular at Epic Games")
+                words(mut v, "from", "Prices are in US dollars and come from CheapShark. Its link takes you to Epic's page.", 14.0, REGULAR, FAINT)
+            }
+            bargain_rows(s, mut v, epic, std.num.min(epic.len(), DEAL_CARDS), columns(w), w)
+        }
+    }
+    let list = stories_for(s, .Deals, 0)
+    if !list.is_empty() {
+        v.col("said", ui.Box { gap: 18.0 }) { mut v =>
+            title(mut v, "t", "Sales in the news")
+            story_list(s, mut v, list, std.num.min(w, 1100.0))
+        }
+    }
+}
+
+fn bargain_rows(s: State, mut v: ui.View<Msg>, list: Vec<Bargain>, count: u64, cols: u64, w: f32) {
+    let gap: f32 = 14.0
+    let cw = (w - gap * (cols - 1).to_f32()) / cols.to_f32()
+    let h = cw * 0.62
+    v.col("items", ui.Box { gap: 24.0 }) { mut v =>
+        for r in 0..(count + cols - 1) / cols {
+            v.row_ix(r, ui.Box { gap }) { mut v =>
+                for c in 0..cols {
+                    let at = r * cols + c
+                    if at >= count { continue }
+                    let b = list[at]
+                    let src = bargain_src(s, b)
+                    let st = v.style(ui.Style { hover_opacity: .Some(0.85) })
+                    v.col_ix(c, ui.Box { w: .Fixed(cw), gap: 6.0, style: st }) { mut v =>
+                        v.on_click(.OpenPage { url: bargain_page(b) })
+                        if is_ready(s, src) { art(mut v, "art", s, src, cw, h, 11.0) } else { no_art(mut v, "art", cw, h, 11.0) }
+                        v.spacer("gap", .Fill, .Fixed(2.0))
+                        line(mut v, "name", b.title, cw - 8.0, 17.0, SEMI, TEXT)
+                        price_tag(mut v, Item { id: 0, price: b.price.clone(), percent_off: b.percent_off }, 15.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn news_free(s: State, mut v: ui.View<Msg>, w: f32) {
+    let cols: u64 = if w >= 1000.0 { 3 } else { 2 }
+    let gap: f32 = 16.0
+    let cw = (w - gap * (cols - 1).to_f32()) / cols.to_f32()
+    let now: Vec<Story> = []
+    for x in happening(s) { if x.kind == .Free { now.push(x.clone()) } }
+    v.col("now", ui.Box { gap: 18.0 }) { mut v =>
+        title(mut v, "t", "Free to keep now")
+        if now.is_empty() { nothing(s, mut v, "Nothing to claim right now", "Epic Games usually gives something away every week.") } else { story_cards(s, mut v, now, cols, cw, gap) }
+    }
+    let next = coming_free(s)
+    if !next.is_empty() {
+        v.col("next", ui.Box { gap: 18.0 }) { mut v =>
+            title(mut v, "t", "Coming up")
+            story_cards(s, mut v, next, cols, cw, gap)
+        }
+    }
+    v.col("how", ui.Box { max_w: 640.0 }) { mut v => prose(mut v, "t", "Claim a game on Epic's page while it is free, and it stays in your Epic library.", 15.0, FAINT) }
+}
+
+fn story_cards(s: State, mut v: ui.View<Msg>, list: Vec<Story>, cols: u64, cw: f32, gap: f32) {
+    v.col("cards", ui.Box { gap: 26.0 }) { mut v =>
+        for r in 0..(list.len() + cols - 1) / cols {
+            v.row_ix(r, ui.Box { gap }) { mut v =>
+                for c in 0..cols { if r * cols + c < list.len() { story_card(s, mut v, c, list[r * cols + c], cw) } }
+            }
+        }
+    }
+}

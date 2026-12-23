@@ -1,7 +1,7 @@
 /// Settings, in sections.
 namespace vapor
 
-pub const VERSION: str = "0.6.0"
+pub const VERSION: str = "0.7.0"
 
 fn section_icon(x: Section) -> str {
     match x {
@@ -9,6 +9,7 @@ fn section_icon(x: Section) -> str {
         .Appearance => I_SCREEN
         .Library => I_LIBRARY
         .Downloads => I_DOWNLOAD
+        .News => I_NEWS
         .Notifications => I_BELL
         .Privacy => I_SHIELD
         .About => I_INFO
@@ -48,11 +49,53 @@ fn settings_page(s: State, mut v: ui.View<Msg>, full: f32) {
                         setting_row(mut v, "friends", "Friends", "Tell me when a friend starts playing a game.", w) { mut v => toggle(mut v, "b", s.saved.notice_friends, .NoticeFriends) }
                         rule(mut v, "l1")
                         setting_row(mut v, "downloads", "Downloads", "Tell me when a game is ready to play.", w) { mut v => toggle(mut v, "b", s.saved.notice_downloads, .NoticeDownloads) }
+                        for t in TELLS {
+                            let (name, about) = tell_text(t)
+                            rule(mut v, "line$name")
+                            setting_row(mut v, "tell$name", name, about, w) { mut v => toggle(mut v, "b", s.tells(t), .TellAbout { what: t }) }
+                        }
+                        rule(mut v, "l9")
+                        v.row("running", ui.Box { pad: ui.Insets.xy(0.0, 18.0) }) { mut v =>
+                            prose(mut v, "t", if s.saved.tray { "Vapor looks for news every half hour, also while it is in the system tray." } else { "Vapor can only tell you things while it is running. To keep it running when you close the window, turn on Minimize to system tray under General." }, 15.0, FAINT)
+                        }
                     }
+                    .News => news_section(s, mut v, w)
                     .Privacy => privacy_section(s, mut v, w)
                     .About => about_section(s, mut v, w)
                 }
             }
+        }
+    }
+}
+
+fn tell_text(t: Tell) -> (str, str) {
+    match t {
+        .Free => ("Free games", "Tell me when Epic Games gives a game away.")
+        .Sales => ("Launcher sales", "Tell me when Steam, Epic Games or another launcher starts a sale.")
+        .Wishlist => ("Wishlist", "Tell me when a game on my Steam wishlist, or one I saved for later, goes on sale or comes out.")
+        .Patches => ("Patch notes", "Tell me when a game I follow has an update.")
+        .Popular => ("Popular games", "Tell me about popular games that go on sale or come out, at most once a day.")
+    }
+}
+
+/// Chooses whose news the News page has.
+fn news_section(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.row("why", ui.Box { pad: ui.Insets.xy(0.0, 14.0), max_w: 720.0 }) { mut v => prose(mut v, "t", "Vapor follows the games you played last. Turn off the ones you don't want to hear about, and turn on others you do.", 15.0, DIM) }
+    let on = followed(s)
+    let all = on.clone()
+    for t in offered() { if !all.any({ x => x.key == t.key }) { all.push(t.clone()) } }
+    // Something turned off stays on the list, so that it can be turned on again.
+    for key in s.saved.muted {
+        if all.any({ x => x.key == key }) { continue }
+        if find_game(s, key) is .Some(i) { all.push(Topic { key: key.clone(), name: s.games[i].name.clone(), press: .App { id: s.games[i].app() } }) }
+    }
+    all.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }
+    for t in all {
+        rule(mut v, "line${t.key}")
+        v.row(t.key, ui.Box { w: .Fixed(w), h: .Fixed(54.0), align: .Center }) { mut v =>
+            line(mut v, "name", t.name, w - 90.0, 17.0, MEDIUM, TEXT)
+            v.space()
+            toggle(mut v, "b", on.any({ x => x.key == t.key }), .Follow { key: t.key.clone() })
         }
     }
 }
@@ -143,7 +186,7 @@ fn privacy_section(s: State, mut v: ui.View<Msg>, w: f32) {
     rule(mut v, "l3")
     v.col("sent", ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, 20.0), max_w: 720.0 }) { mut v =>
         words(mut v, "t", "What leaves this PC", 18.0, SEMI, TEXT)
-        prose(mut v, "p", "Vapor asks Steam about the games it shows, so Steam sees which ones those are. Artwork for Riot games comes from Riot, for Minecraft from Microsoft, and for Star Citizen from Roberts Space Industries. The Messages page shows Steam's own chat page, and Vapor doesn't read what is in it. Every few minutes Vapor asks GitHub whether there is a newer version. Nothing is sent anywhere else.", 15.0, DIM)
+        prose(mut v, "p", "Vapor asks Steam about the games it shows, so Steam sees which ones those are. Artwork for Riot games comes from Riot, for Minecraft from Microsoft, and for Star Citizen from Roberts Space Industries. For the News page it reads the public pages of the games you follow, and of Epic's giveaways. Epic's discounts come from CheapShark, a price comparison site. The Messages page shows Steam's own chat page, and Vapor doesn't read what is in it. Steam gets your Steam ID to look up your wishlist. Every few minutes Vapor asks GitHub whether there is a newer version. Nothing is sent anywhere else.", 15.0, DIM)
     }
 }
 

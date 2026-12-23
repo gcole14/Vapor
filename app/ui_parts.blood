@@ -62,6 +62,10 @@ priv const I_REFRESH: str = "\u{E72C}"
 priv const I_LINK: str = "\u{E8A7}"
 priv const I_TRASH: str = "\u{E74D}"
 priv const I_PLUS: str = "\u{E710}"
+priv const I_NEWS: str = "\u{E8A1}"
+priv const I_GIFT: str = "\u{F133}"
+priv const I_TAG: str = "\u{E8EC}"
+priv const I_WRENCH: str = "\u{E90F}"
 /// Drawn by hand, because the font has no compass.
 priv const I_COMPASS: str = "compass"
 

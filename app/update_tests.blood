@@ -26,6 +26,8 @@ test "a release needs a version, a size and a hash" {
 test "Vapor looks every two minutes, offers an update once and installs it when asked" {
     let s = State.new()
     start(mut s)
+    // Only the update is counted here.
+    s.news_at = 0
     on_time(mut s, 1000)
     assert s.acts.any({ a => if a is .Fetch { id: _, url, body: _ } { url == newest_url() } else { false } }) && s.checking()
     let asked = s.next_job

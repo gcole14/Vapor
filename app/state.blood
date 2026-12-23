@@ -5,15 +5,16 @@
 namespace vapor
 
 @derive(Copy, Eq, Show)
-pub enum Page { Home, Library, Discover, Downloads, Friends, Settings }
+pub enum Page { Home, Library, Discover, News, Downloads, Friends, Settings }
 
-pub const PAGES: [Page; 5] = [Page.Home, Page.Library, Page.Discover, Page.Downloads, Page.Friends]
+pub const PAGES: [Page; 6] = [Page.Home, Page.Library, Page.Discover, Page.News, Page.Downloads, Page.Friends]
 
 pub fn Page.label(p: Page) -> str {
     match p {
         .Home => "Home"
         .Library => "Library"
         .Discover => "Discover"
+        .News => "News"
         .Downloads => "Downloads"
         .Friends => "Friends"
         .Settings => "Settings"
@@ -88,9 +89,9 @@ pub fn Tab.label(t: Tab) -> str {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Section { General, Appearance, Library, Downloads, Notifications, Privacy, About }
+pub enum Section { General, Appearance, Library, Downloads, News, Notifications, Privacy, About }
 
-pub const SECTIONS: [Section; 7] = [Section.General, Section.Appearance, Section.Library, Section.Downloads, Section.Notifications, Section.Privacy, Section.About]
+pub const SECTIONS: [Section; 8] = [Section.General, Section.Appearance, Section.Library, Section.Downloads, Section.News, Section.Notifications, Section.Privacy, Section.About]
 
 pub fn Section.label(x: Section) -> str {
     match x {
@@ -98,6 +99,7 @@ pub fn Section.label(x: Section) -> str {
         .Appearance => "Appearance"
         .Library => "Library"
         .Downloads => "Downloads"
+        .News => "News"
         .Notifications => "Notifications"
         .Privacy => "Privacy"
         .About => "About"
@@ -179,6 +181,12 @@ pub enum Msg {
     OpenInSteam { id: u64 }
     KeepOffer { id: u64 }
     ReloadStore
+    // News
+    ShowNews { tab: NewsTab }
+    MoreNews
+    ReloadNews
+    Follow { key: str }
+    TellAbout { what: Tell }
     // Downloads and settings
     SteamPage { path: str }
     OpenSection { section: Section }
@@ -219,6 +227,8 @@ pub enum Act {
     ForgetChat
     /// Shown in the window, or as a Windows notification when it is hidden.
     Notify { text: str }
+    /// News to notice. Windows shows it unless Vapor is in front.
+    Alert { text: str }
     /// Downloads a newer Vapor.
     GetUpdate { release: Release }
 }
@@ -239,6 +249,14 @@ pub enum Job {
     Tags
     /// Looks for a newer Vapor. `told` says so when there is none.
     Newest { told: bool }
+    /// A topic's stories.
+    Press { key: str }
+    /// The Steam wishlist.
+    Wishes
+    /// One of Steam's lists for the News page: on sale, best sellers, or new.
+    Popular { which: u64 }
+    Bargains { which: u64 }
+    Prices { ids: Vec<u64> }
 }
 
 @derive(Eq, Show)
@@ -280,6 +298,18 @@ pub struct Saved {
     pub covers: u64 = 1
     pub notice_friends: bool = true
     pub notice_downloads: bool = true
+    /// Topics to follow as well as the library's games, and ones to leave out.
+    pub follow: Vec<str> = ["riot:league_of_legends", "steam:1422450"]
+    pub muted: Vec<str> = []
+    pub tell_free: bool = true
+    pub tell_sales: bool = true
+    pub tell_wishlist: bool = true
+    pub tell_patches: bool = true
+    pub tell_popular: bool = true
+    pub told: Vec<Told> = []
+    /// The last alert about popular games, and the last visit to the News page.
+    pub popular_at: u64 = 0
+    pub news_seen: u64 = 0
 }
 
 pub struct State {
@@ -383,6 +413,32 @@ pub struct State {
     pub art: std.Map<str, Art>
     pub raw: Vec<RawArt> = []
 
+    pub news_tab: NewsTab = .All
+    pub news_shown: u64 = NEWS_ROWS
+    /// From every topic, newest first.
+    pub stories: Vec<Story> = []
+    /// When to look for news again. 0 until Vapor has started.
+    pub news_at: u64 = 0
+    /// When each topic was last asked, by key.
+    pub read_at: std.Map<str, u64>
+    /// What didn't answer the last time.
+    pub missing: Vec<str> = []
+    /// Steam's wishlist, and whether Steam has answered about it.
+    pub wish: Vec<u64> = []
+    pub wish_known: bool = false
+    /// App ids from Steam's lists: on sale, best sellers, and new.
+    pub popular: [Vec<u64>; 3] = [[], [], []]
+    pub bargains: Vec<Bargain> = []
+    pub bargains_next: Vec<Bargain> = []
+    pub prices_due: bool = false
+    pub fresh_stories: Vec<Story> = []
+    pub told_changed: bool = false
+    /// Alerts that wait for their turn.
+    pub alerts: Vec<str> = []
+    pub alert_at: u64 = 0
+    /// The last thing Windows showed for Vapor was news.
+    pub alerted: bool = false
+
     /// A newer Vapor, and when to look again. 0 until Vapor has started.
     pub update: Option<Release> = .None
     pub update_at: u64 = 0
@@ -402,13 +458,15 @@ priv const FRIENDS_EVERY: u64 = 30
 priv const NOTE_SECONDS: u64 = 6
 priv const SLIDE_SECONDS: u64 = 9
 pub const SLIDES: u64 = 5
+/// Stories added to the News page at a time.
+pub const NEWS_ROWS: u64 = 12
 /// The collection every library has. It is kept apart from the ones people make.
 pub const FAVOURITES: str = "Favourites"
 
 pub fn State.new() -> State {
     State {
         jobs: std.Map.new<u64, Job>(), art: std.Map.new<str, Art>()
-        items: std.Map.new<u64, Item>(), asked: std.Map.new<u64, bool>(), tags: std.Map.new<u64, str>(), twins: std.Map.new<str, u64>()
+        items: std.Map.new<u64, Item>(), asked: std.Map.new<u64, bool>(), tags: std.Map.new<u64, str>(), twins: std.Map.new<str, u64>(), read_at: std.Map.new<str, u64>()
     }
 }
 
@@ -760,7 +818,9 @@ priv fn friends_failed(mut s: State, move why: str) {
 
 /// Drops everything that came from the account, and any reply still on its way.
 priv fn forget_account(mut s: State) {
-    s.jobs.retain { _, j => !(j is .FriendIds || j is .People || j is .Owned || j is .Verify(_)) }
+    s.jobs.retain { _, j => !(j is .FriendIds || j is .People || j is .Owned || j is .Verify(_) || j is .Wishes) }
+    s.wish = []
+    s.wish_known = false
     s.me = .None
     s.friends = []
     s.friends_load = .Idle
@@ -836,6 +896,8 @@ priv fn ask_items(mut s: State) {
     }
     for f in s.friends { want.push(std.text.parse_u64(f.app) ?? 0) }
     for id in s.saved.kept { want.push(id) }
+    // For the pictures of stories that have none.
+    for x in s.stories { if x.topic.starts_with("steam:") && x.image.is_empty() { want.push(std.text.parse_u64(x.topic[6..]) ?? 0) } }
     for shelf in s.shelves { for id in shelf.ids { want.push(id) } }
     let batch: Vec<u64> = []
     for id in want {
@@ -947,6 +1009,12 @@ priv fn go(mut s: State, page: Page) {
         if s.shelves_load is .Idle || s.shelves_load is .Failed(_) { load_shelves(mut s) }
     }
     if page == .Downloads { s.looked_at = 0 }
+    if page == .News {
+        s.news_shown = NEWS_ROWS
+        s.saved.news_seen = s.now
+        s.items_due = true
+        s.acts.push(.Save)
+    }
 }
 
 priv fn open_game(mut s: State, key: str) {
@@ -1157,6 +1225,23 @@ pub fn update(mut s: State, move msg: Msg) {
                 search_store(mut s, again)
             }
         }
+        .ShowNews { tab } => {
+            s.news_tab = tab
+            s.news_shown = NEWS_ROWS
+        }
+        .MoreNews => s.news_shown += NEWS_ROWS
+        .ReloadNews => load_news(mut s, true)
+        .Follow { key } => follow(mut s, key)
+        .TellAbout { what } => {
+            match what {
+                .Free => s.saved.tell_free = !s.saved.tell_free
+                .Sales => s.saved.tell_sales = !s.saved.tell_sales
+                .Wishlist => s.saved.tell_wishlist = !s.saved.tell_wishlist
+                .Patches => s.saved.tell_patches = !s.saved.tell_patches
+                .Popular => s.saved.tell_popular = !s.saved.tell_popular
+            }
+            s.acts.push(.Save)
+        }
         .SteamPage { path } => s.acts.push(.Open { uri: "steam://$path" })
         .OpenSection { section } => {
             s.page = .Settings
@@ -1257,6 +1342,8 @@ pub fn start(mut s: State) {
     for p in PAGES { if p.label() == s.saved.start { page = p } }
     go(mut s, page)
     s.update_at = std.num.max(s.now, 1)
+    // The library's own requests go first.
+    s.news_at = s.now + 4
 }
 
 /// Called every turn of the main loop.
@@ -1266,6 +1353,7 @@ pub fn on_time(mut s: State, now: u64) {
     if s.friends_load != .Idle && now >= s.friends_at + FRIENDS_EVERY { refresh_friends(mut s) }
     if s.items_due { ask_items(mut s) }
     if s.update_at != 0 && now >= s.update_at { check_update(mut s, false) }
+    tend_news(mut s)
     if !s.leaving.is_empty() && now >= s.leaving_at {
         // Someone who changed their mind in the launcher leaves nothing to wait for.
         s.leaving.retain { l => l.until > now }
@@ -1308,6 +1396,10 @@ pub fn finish(mut s: State, id: u64, status: u32, move body: Vec<u8>) {
     // Signing out drops jobs, so a late reply has nowhere to go.
     let .Some(job) = s.jobs.remove(id) else { return }
     let ok = status == 200
+    if is_news(job) {
+        news_reply(mut s, job, ok, body)
+        return
+    }
     match job {
         .Art { src, kind } => {
             if ok { s.raw.push(RawArt { src: src.clone(), kind, fresh: true, bytes: move body }) }
@@ -1382,6 +1474,8 @@ pub fn finish(mut s: State, id: u64, status: u32, move body: Vec<u8>) {
             s.saved.steam_id = who.clone()
             s.saved.name = ""
             s.acts.push(.Save)
+            // The wishlist comes with the news.
+            if s.news_at != 0 { s.news_at = s.now }
             if s.has_key() { refresh_account(mut s) } else {
                 go(mut s, .Settings)
                 s.section = .Privacy
@@ -1435,6 +1529,8 @@ pub fn finish(mut s: State, id: u64, status: u32, move body: Vec<u8>) {
             if found is .Some(r) { found_release(mut s, r, told) }
             else if told { say(mut s, "Vapor couldn't find out whether there is a newer version. Try again later.") }
         }
+        // `news_reply` has filed these.
+        .Press(_) | .Wishes | .Popular(_) | .Bargains(_) | .Prices(_) => {}
         .Tags => if ok { s.tags = tag_names(body.view_of()) catch { std.json.Bad { .. } => return } }
     }
 }

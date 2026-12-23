@@ -1,0 +1,274 @@
+namespace vapor
+
+priv fn raw(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+priv const DEC_23: u64 = 1797984000
+
+priv fn lol() -> Topic { Topic { key: "riot:league_of_legends", name: "League of Legends", press: .League } }
+
+priv fn deadlock() -> Topic { Topic { key: "steam:1422450", name: "Deadlock", press: .App { id: 1422450 } } }
+
+test "dates are read with their time zone, and sales end on the day they name" {
+    assert iso_time("2026-12-23T00:00:00.000Z") == DEC_23
+    assert iso_time("2026-12-22T17:00:00.000-07:00") == DEC_23
+    assert iso_time("2026-12-23T02:00:00+02:00") == DEC_23
+    assert iso_time("2026-12-23") == DEC_23
+    assert iso_time("yesterday, no doubt") == 0 && iso_time("") == 0
+    // Written in December, so January is next year's.
+    assert date_text(end_day("Shop the deals through January 4th and vote", DEC_23)) == "Jan 4, 2027"
+    assert date_text(end_day("Now through December 30th, save", DEC_23)) == "Dec 30, 2026"
+    assert end_day("Grab a deal through the weekend", DEC_23) == 0
+    assert day_and_time(DEC_23, DEC_23 + 57600) == "today at 4 PM"
+    assert day_and_time(DEC_23, DEC_23 + 86400 + 1800) == "tomorrow at 12:30 AM"
+    assert day_and_time(DEC_23, DEC_23 + 3 * 86400) == "Dec 26"
+    assert since("17 hours ago") == 61200 && since("1 week ago") == 604800 && since("soon") == 0
+}
+
+test "marked-up text becomes one plain line" {
+    assert plain("[p][b]Big[/b] news [url=\"https://x\"]here[/url].[/p][p][img src=\"{A}/b.png\"][/img]\\[ MAPS ] Two[/p]", 100) == "Big news here. [ MAPS ] Two"
+    assert plain("[img]https://x/y.png[/img]Hello", 100) == "Hello"
+    assert plain("<p>Don&#8217;t &amp; won&rsquo;t</p>\n\n<p>Next</p>", 100) == "Don't & won't Next"
+    assert plain("a < b and 3 [2] left", 100) == "a < b and 3 [2] left"
+    assert plain("one two three four", 9) == "one two…"
+    assert plain("one two... three four", 12) == "one two…"
+    assert plain("Out now! ＝＝＝ Fixes ===== More - or less", 100) == "Out now! Fixes More - or less"
+    // Letters of more than one byte at the cut, and just before a quotation mark.
+    assert plain("“émigré” ééééééééééé", 14).ends_with("…")
+    assert tidy("A &# B; C") == "A &# B; C"
+}
+
+test "titles tell sales from updates" {
+    assert sale_title("The Steam Winter Sale is here!") && sale_title("Get up to 50% off") && !sale_title("Wholesale changes")
+    assert patch_title("VALORANT Patch Notes 13.11") && patch_title("Hotfixes: December 21") && !patch_title("Dispatch from the front")
+}
+
+test "Steam's announcements become stories" {
+    let json = raw("{\"events\":[{\"gid\":\"5\",\"event_name\":\" Minor Update\",\"event_type\":12,\"hidden\":0,\"jsondata\":\"{\\\"localized_capsule_image\\\":[null,\\\"de.png\\\"],\\\"localized_title_image\\\":[\\\"en.png\\\"]}\",\"announcement_body\":{\"clanid\":\"77\",\"posttime\":1797984000,\"body\":\"[p]Less damage[/p]\",\"tags\":[\"patchnotes\"]}},{\"gid\":\"6\",\"event_name\":\"Secret\",\"hidden\":1,\"announcement_body\":{}},{\"gid\":\"7\",\"event_name\":\"Greetings\",\"event_type\":13,\"announcement_body\":{\"clanid\":\"77\",\"posttime\":1797984001,\"body\":\"[img src=\\\"{STEAM_CLAN_IMAGE}/77/ab.png\\\"][/img] Hi\",\"tags\":[]}}]}")
+    let list = read_news(json.view_of(), deadlock(), DEC_23) catch { std.json.Bad { .. } => [] }
+    assert list.len() == 2 && list[0].kind == .Patch && list[0].title == "Minor Update" && list[0].about == "Less damage" && list[0].at == DEC_23
+    assert list[0].image == "https://clan.akamai.steamstatic.com/images/77/en.png" && list[0].url == "https://store.steampowered.com/news/app/1422450/view/5"
+    assert list[1].kind == .News && list[1].image == "https://clan.akamai.steamstatic.com/images/77/ab.png" && list[1].about == "Hi"
+}
+
+test "Steam's own news keeps sales and leaves out changes to its app" {
+    let json = raw("{\"events\":[{\"gid\":\"1\",\"event_name\":\"Steam Client Update\",\"event_type\":12,\"announcement_body\":{\"posttime\":1}},{\"gid\":\"2\",\"event_name\":\"Steam RPG Fest\",\"event_type\":28,\"jsondata\":\"{\\\"localized_subtitle\\\":[\\\"Grab discounts on all kinds of games through December 28th\\\"]}\",\"announcement_body\":{\"clanid\":\"1\",\"posttime\":1797984000,\"body\":\"\"}}]}")
+    let list = read_news(json.view_of(), Topic { key: "shop", name: "Steam", press: .Shop }, DEC_23) catch { std.json.Bad { .. } => [] }
+    assert list.len() == 1 && list[0].kind == .Sale && date_text(list[0].until) == "Dec 28, 2026"
+}
+
+test "Riot's page gives patch notes" {
+    let html = raw("<html><script id=\"__NEXT_DATA__\" type=\"application/json\">{\"props\":{\"pageProps\":{\"page\":{\"blades\":[{\"type\":\"hero\"},{\"type\":\"articleCardGrid\",\"items\":[{\"title\":\"Patch 26.24 Notes\",\"publishedAt\":\"2026-12-08T19:00:00.000Z\",\"action\":{\"payload\":{\"url\":\"/en-us/news/p\"}},\"description\":{\"body\":\"Last one!\"},\"media\":{\"url\":\"https://cmsassets.rgpub.io/a.jpg?accountingTag=LoL\"}}]}]}}}}</script></html>")
+    let list = read_news(html.view_of(), lol(), DEC_23) catch { std.json.Bad { .. } => [] }
+    assert list.len() == 1 && list[0].kind == .Patch && list[0].url == "https://www.leagueoflegends.com/en-us/news/p"
+    assert list[0].image == "https://cmsassets.rgpub.io/a.jpg?w=616&fm=jpg" && list[0].about == "Last one!"
+    let odd = raw("<html>We are down for maintenance</html>")
+    assert (read_news(odd.view_of(), lol(), DEC_23) catch { std.json.Bad { .. } => [] }).is_empty()
+}
+
+test "Blizzard's page keeps quotes and accents, and names the game" {
+    let html = raw("x\\\"contentType\\\":\\\"blogs\\\",\\\"properties\\\":{\\\"title\\\":\\\"“Up” \\\\\\\"to\\\\\\\" 50% off Through January 5\\\",\\\"cxpProduct\\\":{\\\"title\\\":\\\"Diablo IV\\\"},\\\"summary\\\":\\\"Dé\\\",\\\"staticAsset\\\":{\\\"imageUrl\\\":\\\"//a.net/b.png\\\"},\\\"lastUpdated\\\":\\\"2026-12-23T00:00:00Z\\\",\\\"newsUrl\\\":\\\"https://news.blizzard.com/en-us/article/9/up\\\",\\\"newsId\\\":\\\"9\\\"}")
+    let list = read_news(html.view_of(), Topic { key: "blizzard", name: "Blizzard games", press: .Blizzard }, DEC_23) catch { std.json.Bad { .. } => [] }
+    assert list.len() == 1 && list[0].title == "“Up” \"to\" 50% off Through January 5" && list[0].from == "Diablo IV" && list[0].kind == .Sale
+    assert list[0].image == "https://a.net/b.png" && list[0].about == "Dé" && date_text(list[0].until) == "Jan 5, 2027"
+}
+
+test "Star Citizen and Minecraft news" {
+    let html = raw("<a href=\"/comm-link/transmission/1-Hi\"><div style=\"background-image:url('https://media.robertsspaceindustries.com/a.jpg');\"></div><div class=\"title trans-opacity trans-03s\">Q&A: Hello</div><span class=\"value\">2 days ago</span><div class=\"body\"><p>We&#8217;re here</p></div></a>")
+    let list = read_news(html.view_of(), Topic { key: "rsi", name: "Star Citizen", press: .Rsi }, DEC_23) catch { std.json.Bad { .. } => [] }
+    assert list.len() == 1 && list[0].title == "Q&A: Hello" && list[0].at == DEC_23 - 172800 && list[0].about == "We're here"
+    assert list[0].url == "https://robertsspaceindustries.com/en/comm-link/transmission/1-Hi" && list[0].image == "https://media.robertsspaceindustries.com/a.jpg"
+    let json = raw("{\"entries\":[{\"title\":\"26.4 RC 1\",\"type\":\"snapshot\",\"id\":\"rc\"},{\"title\":\"Minecraft: Java Edition 26.4\",\"type\":\"release\",\"id\":\"26-4\",\"date\":\"2026-12-08T09:55:40.000Z\",\"image\":{\"url\":\"/v2/images/a.jpg\"},\"shortText\":\"Out now\"}]}")
+    let java = read_news(json.view_of(), Topic { key: "minecraft", name: "Minecraft: Java Edition", press: .Minecraft }, DEC_23) catch { std.json.Bad { .. } => [] }
+    assert java.len() == 1 && java[0].url.ends_with("/minecraft-java-edition-26-4") && java[0].image == "https://launchercontent.mojang.com/v2/images/a.jpg"
+}
+
+priv fn epic_json(id: str, from: str, to: str, left: u64) -> str {
+    "{\"data\":{\"Catalog\":{\"searchStore\":{\"elements\":[{\"title\":\"Game $id\",\"id\":\"$id\",\"description\":\"Game $id\",\"productSlug\":\"game-$id/home\",\"keyImages\":[{\"type\":\"OfferImageWide\",\"url\":\"https://cdn1.epicgames.com/x\"}],\"promotions\":{\"promotionalOffers\":[{\"promotionalOffers\":[{\"startDate\":\"$from\",\"endDate\":\"$to\",\"discountSetting\":{\"discountPercentage\":$left}}]}],\"upcomingPromotionalOffers\":[]}},{\"title\":\"Old\",\"promotions\":null}]}}}}"
+}
+
+test "Epic's giveaways are told from its discounts" {
+    let free = raw(epic_json("a", "2026-12-22T16:00:00.000Z", "2026-12-23T16:00:00.000Z", 0))
+    let list = epic_free(free.view_of(), DEC_23) catch { std.json.Bad { .. } => [] }
+    assert list.len() == 1 && list[0].kind == .Free && list[0].until == DEC_23 + 57600 && list[0].about == ""
+    assert list[0].url == "https://store.epicgames.com/en-US/p/game-a" && list[0].image == "https://cdn1.epicgames.com/x?w=616&resize=1"
+    let cheaper = raw(epic_json("a", "2026-12-22T16:00:00.000Z", "2026-12-23T16:00:00.000Z", 20))
+    assert (epic_free(cheaper.view_of(), DEC_23) catch { std.json.Bad { .. } => [] }).is_empty()
+    let deals = raw("[{\"dealID\":\"X%3D\",\"title\":\"Hades II\",\"salePrice\":\"20.99\",\"normalPrice\":\"29.99\",\"savings\":\"30.01\",\"steamAppID\":\"1145350\",\"steamRatingCount\":\"67155\"},{\"title\":\"Gift\",\"salePrice\":\"0.00\",\"savings\":\"100\",\"steamAppID\":null}]")
+    let cuts = bargains(deals.view_of()) catch { std.json.Bad { .. } => [] }
+    assert cuts.len() == 1 && cuts[0].price == "$$20.99" && cuts[0].percent_off == 30 && cuts[0].app == 1145350
+    assert bargain_page(cuts[0]) == "https://www.cheapshark.com/redirect?dealID=X%3D"
+}
+
+// ------------------------------------------------------------------------- alerts and choices
+
+priv fn reader() -> State {
+    let s = State.new()
+    s.now = DEC_23
+    s.saved.follow = ["riot:league_of_legends"]
+    s
+}
+
+/// Answers every news request that waits, until none do. `say` gives the reply for an address.
+priv fn answer_news(mut s: State, epic: str, store: str) {
+    for _ in 0..4u64 {
+        let asked: Vec<(u64, str)> = []
+        for a in s.acts { if a is .Fetch { id, url, body: _ } { asked.push((id, url.clone())) } }
+        s.acts.retain { a => !(a is .Fetch { id: _, url: _, body: _ }) }
+        for (id, url) in asked {
+            if url.contains("freeGamesPromotions") { finish(mut s, id, 200, raw(epic)) }
+            else if url.contains("GetWishlist") { finish(mut s, id, 200, raw("{\"response\":{\"items\":[{\"appid\":10}]}}")) }
+            else if url.contains("GetItems") { finish(mut s, id, 200, raw(store)) }
+            else { finish(mut s, id, 503, []) }
+        }
+    }
+}
+
+priv fn wished(percent: u64) -> str { "{\"response\":{\"store_items\":[{\"appid\":10,\"success\":1,\"name\":\"Hades II\",\"best_purchase_option\":{\"formatted_final_price\":\"$$20\",\"discount_pct\":$percent}}]}}" }
+
+test "the first look tells nothing, and after that each thing is told once" {
+    let s = reader()
+    s.saved.steam_id = "76561197960435530"
+    let first = epic_json("a", "2026-12-22T16:00:00.000Z", "2026-12-23T16:00:00.000Z", 0)
+    load_news(mut s, true)
+    assert s.reading()
+    answer_news(mut s, first, wished(20))
+    assert !s.reading() && s.alerts.is_empty() && happening(s).len() == 1 && wish_deals(s).len() == 1
+    assert s.acts.any({ a => a == .Save }) && s.missing.contains("League of Legends")
+
+    // The same again is no news.
+    s.now += 1800
+    load_news(mut s, true)
+    answer_news(mut s, first, wished(20))
+    assert s.alerts.is_empty()
+
+    // A new giveaway, and a larger discount.
+    let next = epic_json("b", "2026-12-22T16:00:00.000Z", "2026-12-24T16:00:00.000Z", 0)
+    load_news(mut s, true)
+    answer_news(mut s, next, wished(40))
+    assert s.alerts.len() == 2 && s.alerts[0] == "On sale from your wishlist: Hades II (40% off)" && s.alerts[1] == "Game b is free on Epic Games until tomorrow at 4 PM"
+
+    // One at a time, and not over another note.
+    s.acts = []
+    let now = s.now
+    on_time(mut s, now)
+    assert s.acts.any({ a => a is .Alert(_) }) && s.alerts.len() == 1
+    on_time(mut s, now + 1)
+    assert s.alerts.len() == 1
+    on_time(mut s, now + 20)
+    assert s.alerts.is_empty()
+}
+
+test "a wished-for game that is cheaper in two shops is told once, with the best offer" {
+    let s = reader()
+    s.saved.steam_id = "76561197960435530"
+    load_news(mut s, true)
+    answer_news(mut s, "{}", wished(0))
+    s.alerts = []
+    s.bargains = [Bargain { id: "x", title: "Hades II", price: "$$15", was: "$$30", percent_off: 50, app: 10, fans: 5000, image: "" }]
+    load_news(mut s, true)
+    answer_news(mut s, "{}", wished(40))
+    assert s.alerts.contains("On sale from your wishlist: Hades II (50% off at Epic)")
+    assert !s.alerts.any({ a => a.contains("40%") })
+}
+
+test "alerts can be turned off one by one, and what they missed isn't told later" {
+    let s = reader()
+    load_news(mut s, true)
+    answer_news(mut s, epic_json("a", "2026-12-22T16:00:00.000Z", "2026-12-23T16:00:00.000Z", 0), "{}")
+    update(mut s, .TellAbout { what: .Free })
+    assert !s.tells(.Free) && s.tells(.Patches)
+    load_news(mut s, true)
+    answer_news(mut s, epic_json("b", "2026-12-22T16:00:00.000Z", "2026-12-24T16:00:00.000Z", 0), "{}")
+    assert s.alerts.is_empty()
+    update(mut s, .TellAbout { what: .Free })
+    load_news(mut s, true)
+    answer_news(mut s, epic_json("b", "2026-12-22T16:00:00.000Z", "2026-12-24T16:00:00.000Z", 0), "{}")
+    assert s.alerts.is_empty()
+}
+
+test "something gone for two weeks is news again" {
+    let s = reader()
+    assert fresh(mut s, "hot", ["hot/1"]).is_empty()
+    assert fresh(mut s, "hot", ["hot/1", "hot/2"]) == ["hot/2"]
+    // Another source with a longer name keeps its own list.
+    assert fresh(mut s, "hotter", ["hotter/1"]).is_empty()
+    s.now += 15 * 86400
+    assert fresh(mut s, "hot", ["hot/2"]).is_empty()
+    assert fresh(mut s, "hot", ["hot/1"]) == ["hot/1"]
+    assert s.saved.told.any({ t => t.id == "hotter/1" })
+}
+
+priv fn cuts(count: u64) -> Vec<Bargain> {
+    let out: Vec<Bargain> = []
+    for n in 0..count { out.push(Bargain { id: "$n", title: "Game $n", price: "$$1", was: "$$2", percent_off: 50, app: 0, fans: 9000 - n, image: "" }) }
+    out
+}
+
+priv fn one(id: str, topic: str, kind: StoryKind, at: u64, until: u64) -> Story { Story { id: id.clone(), topic: topic.clone(), from: "X", kind, title: id.clone(), url: "", at, until } }
+
+test "many new discounts at Epic mean a sale" {
+    let s = reader()
+    s.bargains = cuts(5)
+    epic_alerts(mut s)
+    s.bargains = cuts(8)
+    epic_alerts(mut s)
+    assert s.alerts.is_empty()
+    s.bargains = cuts(30)
+    epic_alerts(mut s)
+    assert s.alerts == ["Epic Games has a sale: Game 8 (50% off), Game 9 (50% off) and 20 more"]
+}
+
+test "the library's games are followed until they are turned off" {
+    let s = reader()
+    let old = steam_game("10", "Old one")
+    old.installed = false
+    s.local = [steam_game("20", "ICARUS"), move old, Game { key: "riot:valorant.live", source: .Riot, id: "valorant.live", name: "VALORANT" }]
+    rebuild(mut s)
+    let keys: Vec<str> = []
+    for t in followed(s) { keys.push(t.key.clone()) }
+    // One that was never played nor installed isn't followed.
+    assert keys.len() == 3 && keys.contains("riot:league_of_legends") && keys.contains("steam:20") && keys.contains("riot:valorant")
+    s.stories = [Story { id: "steam:20/1", topic: "steam:20", from: "ICARUS", title: "Hi", url: "" }]
+    update(mut s, .Follow { key: "steam:20" })
+    assert !followed(s).any({ t => t.key == "steam:20" }) && s.stories.is_empty()
+    update(mut s, .Follow { key: "steam:20" })
+    assert followed(s).any({ t => t.key == "steam:20" })
+    update(mut s, .Follow { key: "riot:league_of_legends" })
+    assert !followed(s).any({ t => t.key == "riot:league_of_legends" })
+    update(mut s, .Follow { key: "steam:1422450" })
+    assert s.acts.any({ a => if a is .Fetch { id: _, url, body: _ } { url.contains("appid=1422450") } else { false } })
+}
+
+test "a price keeps what Vapor already knew about a game" {
+    let s = reader()
+    s.saved.kept = [10]
+    s.items.insert(10, Item { id: 10, name: "Hades II", shots: ["a"], tags: [1] })
+    load_news(mut s, true)
+    answer_news(mut s, "{}", wished(30))
+    let .Some(i) = s.item(10) else { assert false; return }
+    assert i.percent_off == 30 && i.shots.len() == 1 && i.tags.len() == 1
+}
+
+test "the page splits stories between its parts" {
+    let s = reader()
+    s.stories = [
+        one("epic/next", "epic", .Free, DEC_23 + 500, DEC_23 + 9000), one("epic/now", "epic", .Free, DEC_23 - 5, DEC_23 + 500), one("epic/past", "epic", .Free, DEC_23 - 900, DEC_23 - 5)
+        one("shop/sale", "shop", .Sale, DEC_23 - 6 * 86400, DEC_23 + 86400), one("shop/older", "shop", .Sale, DEC_23 - 8 * 86400, 0), one("steam:1/patch", "steam:1", .Patch, DEC_23 - 50, 0), one("steam:1/news", "steam:1", .News, DEC_23 - 90 * 86400, 0)
+    ]
+    let top = happening(s)
+    assert top.len() == 2 && top[0].id == "epic/now" && top[1].id == "shop/sale" && coming_free(s).len() == 1
+    let all = stories_for(s, .All, 3)
+    assert all.len() == 2 && stories_for(s, .Patches, 0).len() == 1 && stories_for(s, .Deals, 0).len() == 2
+    assert news_waiting(s)
+    // Many giveaways still leave a place for the sale.
+    for n in 0..4u64 { s.stories.push(one("epic/$n", "epic", .Free, DEC_23 - 5, DEC_23 + 500)) }
+    let few = headlines(s, 2)
+    assert few.len() == 2 && few[0].kind == .Free && few[1].id == "shop/sale" && headlines(s, 1)[0].kind == .Free
+    // One game can't fill the page.
+    for n in 0..9u64 { s.stories.push(Story { id: "rsi/$n", topic: "rsi", from: "Star Citizen", title: "T", url: "", at: DEC_23 - 60 }) }
+    assert stories_for(s, .All, 3).len() == all.len() + 3
+    update(mut s, .Go { page: .News })
+    update(mut s, .Go { page: .Home })
+    assert !news_waiting(s)
+    assert list_names(["A"], 3) == "A" && list_names(["A", "B"], 3) == "A and B" && list_names(["A", "B", "C", "D", "E"], 3) == "A, B, C and 2 more"
+}

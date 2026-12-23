@@ -46,6 +46,10 @@ pub const LOGO: str = "icon:self"
 /// The store's shelves show this many games each when they are all open.
 pub const SHELF_SIZE: u64 = 20
 pub const MOST_SHOTS: u64 = 24
+/// How many games the News page shows beside the stories, in each part of Deals, and as new.
+pub const RAIL_ROWS: u64 = 5
+pub const DEAL_CARDS: u64 = 15
+pub const NEW_CARDS: u64 = 40
 pub const MOST_MEDALS: u64 = 40
 
 pub fn icon_src(path: str) -> str { if path.is_empty() || path.ends_with(".png") { path.clone() } else { "$ICON_PREFIX$path" } }
@@ -121,6 +125,7 @@ pub fn wanted(s: State) -> Vec<Want> {
             }
         }
         .Discover => want_store(mut out, s)
+        .News => want_news(mut out, s)
         .Downloads => {
             for d in s.downloads { if find_game(s, d.key) is .Some(i) { want_wide(mut out, s, s.games[i]) } }
             for ix in completed(s) { want_wide(mut out, s, s.games[ix]) }
@@ -155,6 +160,27 @@ priv fn want_game(mut out: Vec<Want>, s: State, g: Game) {
         else { for n in s.detail.medals.highlights() { want(mut out, list[n].icon, .Small) } }
     }
     for f in s.friends { if f.online() { want(mut out, f.avatar, .Small) } }
+}
+
+priv fn want_news(mut out: Vec<Want>, s: State) {
+    let tab = s.news_tab
+    if tab == .All || tab == .Free { for x in happening(s) { want(mut out, story_src(s, x), .Wide) } }
+    if tab == .Free { for x in coming_free(s) { want(mut out, story_src(s, x), .Wide) } }
+    // The page knows how many headlines fit, so this takes all that may show.
+    let list = stories_for(s, tab, 0)
+    for n in 0..std.num.min(list.len(), s.news_shown) { want(mut out, story_src(s, list[n]), .Wide) }
+    if tab == .All || tab == .Deals {
+        let most: u64 = if tab == .All { RAIL_ROWS } else { DEAL_CARDS }
+        let mine = wish_deals(s)
+        for n in 0..std.num.min(mine.len(), most) { want_item(mut out, mine[n]) }
+        for i in hot_deals(s, most) { want_item(mut out, i) }
+        let epic = known_bargains(s)
+        for n in 0..std.num.min(epic.len(), if tab == .All { 1 } else { most }) { want(mut out, bargain_src(s, epic[n]), .Wide) }
+    }
+    if tab == .All || tab == .Releases {
+        let new = new_games(s, 30, false)
+        for n in 0..std.num.min(new.len(), if tab == .All { RAIL_ROWS } else { NEW_CARDS }) { want_item(mut out, new[n]) }
+    }
 }
 
 priv fn want_store(mut out: Vec<Want>, s: State) {

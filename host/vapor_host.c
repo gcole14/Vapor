@@ -661,6 +661,7 @@ void vapor_front(void) {
 
 #define TRAY_OPEN 1u
 #define TRAY_QUIT 2u
+#define TRAY_NOTICE 4u // a notification was clicked
 #define WM_TRAY   (WM_APP + 1)
 #define WM_REOPEN (WM_APP + 2)
 static const wchar_t TRAY_CLASS[] = L"VaporTray";
@@ -670,6 +671,8 @@ static bool            g_tray_on;
 static uint32_t        g_tray_said;
 static UINT            g_taskbar_made;
 static NOTIFYICONDATAW g_nid;
+// Without a tray icon of its own, a notification brings one along until this time.
+static uint64_t        g_notice_until;
 
 static void tray_menu(HWND h) {
     HMENU m = CreatePopupMenu();
@@ -688,7 +691,8 @@ static void tray_menu(HWND h) {
 static LRESULT CALLBACK tray_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_TRAY) {
         UINT what = LOWORD(lp);
-        if (what == NIN_SELECT || what == NIN_KEYSELECT || what == NIN_BALLOONUSERCLICK) g_tray_said |= TRAY_OPEN;
+        if (what == NIN_SELECT || what == NIN_KEYSELECT) g_tray_said |= TRAY_OPEN;
+        if (what == NIN_BALLOONUSERCLICK) g_tray_said |= TRAY_OPEN | TRAY_NOTICE;
         if (what == WM_CONTEXTMENU) tray_menu(h);
         return 0;
     }
@@ -730,9 +734,11 @@ int32_t vapor_only_copy(void) {
     return 1;
 }
 
-// Shows or removes the tray icon. Returns 1 when there is one.
-int32_t vapor_tray(int32_t on) {
+// Shows the tray icon for 1, and removes it for 0 once no notification needs it, or at once for
+// anything else. Returns 1 when there is one.
+int32_t vapor_tray(int32_t want) {
     if (!g_tray) return 0;
+    bool on = want == 1 || (want == 0 && GetTickCount64() < g_notice_until);
     if (on && !g_tray_on) {
         g_nid = (NOTIFYICONDATAW){ .cbSize = sizeof g_nid, .hWnd = g_tray, .uID = 1, .uCallbackMessage = WM_TRAY,
                                    .uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP, .uVersion = NOTIFYICON_VERSION_4 };
@@ -747,16 +753,25 @@ int32_t vapor_tray(int32_t on) {
     return g_tray_on;
 }
 
-// What was chosen from the tray since the last call: TRAY_OPEN, TRAY_QUIT or both.
+// What was chosen from the tray since the last call, as a sum of the TRAY_ values.
 uint32_t vapor_tray_said(void) {
     uint32_t said = g_tray_said;
     g_tray_said = 0;
     return said;
 }
 
+// 1 when Vapor's window is the one in use.
+int32_t vapor_in_front(void) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    return pid == GetCurrentProcessId();
+}
+
 // A Windows notification from the tray icon.
 int32_t vapor_notify(const uint8_t *text, size_t len) {
-    wchar_t *w = g_tray_on ? widen(text, len) : NULL;
+    g_notice_until = GetTickCount64() + 20000;
+    if (!g_tray_on && !vapor_tray(0)) return 0;
+    wchar_t *w = widen(text, len);
     if (!w) return 0;
     NOTIFYICONDATAW n = g_nid;
     n.uFlags = NIF_INFO;

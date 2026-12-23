@@ -4,6 +4,8 @@ namespace vapor
 pub const BAR: f32 = 58.0
 /// The gap between a page and the window's sides.
 priv const SIDE: f32 = 40.0
+/// The pages have their names in the bar from this width on, and only icons below it.
+priv const NAMED: f32 = 1120.0
 /// Room under a page for the launcher.
 priv const FOOT: f32 = 104.0
 
@@ -51,6 +53,7 @@ fn page_view(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
     let key = if game is .Some(_) { "game${s.open_game}${s.tab.label()}" }
         else if s.page == .Discover && s.offer != 0 { "offer${s.offer}" }
         else if s.page == .Discover && s.open_shelf is .Some(_) { "shelf" }
+        else if s.page == .News { "news${s.news_tab.label()}" }
         else if s.page == .Settings { "settings${s.section.label()}" }
         else { s.page.label() }
     v.scroll(key, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FOOT } }) { mut v =>
@@ -62,6 +65,7 @@ fn page_view(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
             .Home => home_page(s, mut v, full, tall)
             .Library => library_page(s, mut v, full, tall)
             .Discover => discover_page(s, mut v, full)
+            .News => news_page(s, mut v, full)
             .Downloads => downloads_page(s, mut v, full)
             .Friends => {}
             .Settings => settings_page(s, mut v, full)
@@ -76,16 +80,19 @@ fn page_icon(p: Page) -> str {
         .Home => I_HOME
         .Library => I_LIBRARY
         .Discover => I_COMPASS
+        .News => I_NEWS
         .Downloads => I_DOWNLOAD
         .Friends => I_PEOPLE
         .Settings => I_GEAR
     }
 }
 
+fn nav_gap(full: f32) -> f32 { if full >= 1180.0 { 10.0 } else { 4.0 } }
+
 /// How wide the pages' names are together.
 fn nav_width(mut v: ui.View<Msg>, full: f32) -> f32 {
-    let w: f32 = if full >= 1180.0 { 120.0 } else { 16.0 }
-    for p in PAGES { w += if full >= 1000.0 { v.measure_text(p.label(), ui.Font.sized(15.0, MEDIUM)) + 54.0 } else { 52.0 } }
+    let w = nav_gap(full) * (PAGES.len() - 1).to_f32()
+    for p in PAGES { w += if full >= NAMED { v.measure_text(p.label(), ui.Font.sized(15.0, MEDIUM)) + 54.0 } else { 52.0 } }
     w
 }
 
@@ -104,7 +111,8 @@ fn update_button(s: State, mut v: ui.View<Msg>, long: bool) {
 }
 
 fn top_bar(s: State, mut v: ui.View<Msg>, full: f32) {
-    let roomy = full >= 1180.0
+    // The person's name only shows when it fits beside the pages' names.
+    let roomy = full >= 1180.0 && full / 2.0 - nav_width(mut v, full) / 2.0 >= 250.0 + account_word(s, mut v)
     v.stack("bar", ui.Box { h: .Fixed(BAR) }) { mut v =>
         v.row("ends", ui.Box { h: .Fixed(BAR), align: .Center, pad: ui.Insets.xy(if roomy { SIDE - 6.0 } else { 18.0 }, 0.0) }) { mut v =>
             // The pages' names sit in the middle, so this is what is left beside the logo.
@@ -117,14 +125,14 @@ fn top_bar(s: State, mut v: ui.View<Msg>, full: f32) {
             if offer { update_button(s, mut v, beside > 290.0 || full < 900.0 && beside > 222.0) }
             v.space()
             disks(s, mut v)
-            nav_item(mut v, "settings", I_GEAR, "", s.page == .Settings, 44.0, .Go { page: .Settings })
+            nav_item(mut v, "settings", I_GEAR, "", s.page == .Settings, false, 44.0, .Go { page: .Settings })
             v.spacer("g1", .Fixed(14.0), .Fixed(1.0))
             upright(mut v, "split", 26.0)
             v.spacer("g2", .Fixed(14.0), .Fixed(1.0))
             account(s, mut v, roomy)
         }
-        v.row("mid", ui.Box { h: .Fixed(BAR), justify: .Center, gap: if roomy { 30.0 } else { 4.0 } }) { mut v =>
-            for p in PAGES { nav_item(mut v, p.label(), page_icon(p), if full >= 1000.0 { p.label() } else { "" }, s.page == p, 0.0, .Go { page: p }) }
+        v.row("mid", ui.Box { h: .Fixed(BAR), justify: .Center, gap: nav_gap(full) }) { mut v =>
+            for p in PAGES { nav_item(mut v, p.label(), page_icon(p), if full >= NAMED { p.label() } else { "" }, s.page == p, p == .News && news_waiting(s), 0.0, .Go { page: p }) }
         }
     }
 }
@@ -134,7 +142,7 @@ fn disks(s: State, mut v: ui.View<Msg>) {
     let over = v.hover_within(ui.Id.root().child("root").child("panes").child("bar").child("ends").child("disks"))
     let w: f32 = 300.0
     v.col("disks", ui.Box { w: .Fixed(44.0), h: .Fixed(BAR), align: .End }) { mut v =>
-        nav_item(mut v, "icon", I_DISK, "", false, 44.0, .Menu { which: .Disks })
+        nav_item(mut v, "icon", I_DISK, "", false, false, 44.0, .Menu { which: .Disks })
         if !over && s.menu != .Disks || s.disks.is_empty() { return }
         menu_panel(mut v, "open", w) { mut v =>
             v.col("all", ui.Box { gap: 16.0, pad: ui.Insets.all(12.0) }) { mut v => for d in s.disks { disk_row(mut v, d, w - 38.0) } }
@@ -161,7 +169,7 @@ fn logo(s: State, mut v: ui.View<Msg>, side: f32) {
     else { v.spacer("logo", .Fixed(side), .Fixed(side)) }
 }
 
-fn nav_item(mut v: ui.View<Msg>, key: str, glyph: str, label: str, here: bool, w: f32, msg: Msg) {
+fn nav_item(mut v: ui.View<Msg>, key: str, glyph: str, label: str, here: bool, news: bool, w: f32, msg: Msg) {
     let st = v.style(ui.Style { hover_opacity: .Some(0.75) })
     let mark = v.style(ui.Style { bg: .Some(tone(CYAN)), radius: 1.5 })
     let font = ui.Font.sized(15.0, MEDIUM)
@@ -172,24 +180,33 @@ fn nav_item(mut v: ui.View<Msg>, key: str, glyph: str, label: str, here: bool, w
             sym(mut v, "i", glyph, 20.0, TEXT)
             if !label.is_empty() { words(mut v, "t", label, 15.0, MEDIUM, TEXT) }
         }
+        if news {
+            let dot = v.style(ui.Style { bg: .Some(tone(CYAN)), radius: 4.0 })
+            v.row("new", ui.Box { h: .Fixed(BAR), pad: ui.Insets { left: if label.is_empty() { 34.0 } else { 27.0 }, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot }) }
+        }
         if here {
             v.col("under", ui.Box { h: .Fixed(BAR), justify: .End }) { mut v => v.rect("mark", ui.Box { h: .Fixed(3.0), style: mark }) }
         }
     }
 }
 
+fn account_name(s: State) -> str { if s.who().is_empty() { "Sign in" } else { s.who() } }
+
+/// How much room the person's name takes, with the gap beside it.
+fn account_word(s: State, mut v: ui.View<Msg>) -> f32 { std.num.min(v.measure_text(account_name(s), ui.Font.sized(15.0, MEDIUM)), 130.0) + 12.0 }
+
 fn account(s: State, mut v: ui.View<Msg>, roomy: bool) {
     let st = v.style(ui.Style { hover_bg: .Some(tone(RAISED)), bg: .Some(fade(RAISED, 0.0)), radius: 10.0, pad: ui.Insets.xy(8.0, 5.0) })
     let who = s.who()
     let dot: Option<u32> = if s.me is .Some(me) { .Some(state_dot(me)) } else { .None }
-    let shown = if who.is_empty() { "Sign in" } else { who.clone() }
-    let word = if roomy { std.num.min(v.measure_text(shown, ui.Font.sized(15.0, MEDIUM)), 150.0) + 12.0 } else { 0.0 }
+    let shown = account_name(s)
+    let word = if roomy { account_word(s, mut v) } else { 0.0 }
     // The open menu is wider, and must not push the bar along.
     v.col("account", ui.Box { w: .Fixed(word + 85.0), h: .Fixed(50.0), align: .End, gap: 6.0 }) { mut v =>
         v.row("me", ui.Box { w: .Hug, h: .Fixed(50.0), gap: 12.0, align: .Center, style: st }) { mut v =>
             v.on_click(.Menu { which: .Account })
             face(s, mut v, "face", s.face(), who, 40.0, dot, BASE)
-            if roomy { line(mut v, "name", shown, 150.0, 15.0, MEDIUM, TEXT) }
+            if roomy { line(mut v, "name", shown, 130.0, 15.0, MEDIUM, TEXT) }
             sym(mut v, "i", I_DOWN, 12.0, TEXT)
         }
         if s.menu == .Account {

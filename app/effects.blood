@@ -178,7 +178,11 @@ pub fn act(mut s: State, at: Places) needs { std.sys.Fs, std.sys.Random, HostSys
                     update_failed(mut s, "Vapor couldn't start the update.")
                 }
             }
-            .Notify { text } => if !s.hidden || HostSys.notify(std.bytes.of_str(text)) == 0 { say(mut s, text.clone()) }
+            .Notify { text } => {
+                s.alerted = false
+                if !s.hidden || HostSys.notify(std.bytes.of_str(text)) == 0 { say(mut s, text.clone()) }
+            }
+            .Alert { text } => if !s.hidden && HostSys.in_front() == 1 || HostSys.notify(std.bytes.of_str(text)) == 0 { say(mut s, text.clone()) } else { s.alerted = true }
         }
     }
 }

@@ -17,12 +17,13 @@ Vapor looks for a new version every two minutes. When there is one, **Update and
 - **Uninstall:** use the bin on a game in the library, or its **…** menu. Vapor asks first, then runs the uninstaller that the game's launcher registered with Windows.
 - **Game pages:** screenshots, achievements, install size, and links to a game's files and settings.
 - **Discover:** browse, search and read Steam store pages. Buying and installing happen in the Steam app.
+- **News:** patch notes and news for your games, sales at the launchers, Epic's free games, discounts on your Steam wishlist, popular games on sale and new releases. Vapor follows the games you played last, plus League of Legends and Deadlock. Change that in **Settings › News**.
 - **Downloads:** Steam downloads in progress, waiting and finished.
 - **Friends:** see who is playing what, join open lobbies and servers, and chat. The conversation is Steam's own web chat, shown inside Vapor.
 - **Storage:** point at the drive icon beside Settings to see the room left on each drive.
 - **Quick launch:** press **Ctrl+K** anywhere, type a name and press Enter to play.
 
-Vapor can also start with Windows, stay in the system tray when you close it, and tell you when a friend starts playing or a download finishes. All of these are in **Settings**.
+Vapor can also start with Windows, stay in the system tray when you close it, and tell you when a friend starts playing, a download finishes, a game is free or on sale, or a game you follow has an update. All of these are in **Settings**.
 
 ## Build
 
@@ -69,6 +70,9 @@ Your friends list must be visible in your Steam privacy settings.
 - **Star Citizen:** **Play** opens the RSI Launcher, where you choose Launch Game, because the launcher has no way for other apps to start the game. It also encrypts its list of games, so Vapor looks for the `StarCitizen` folder in the places the launcher's log names and in the usual ones on each drive. Test versions such as PTU are listed on their own.
 - **Messages:** Steam has no approved way for other apps to send chat, so the conversation is Steam's own page and keeps Steam's look. Vapor only tells it which friend to open. It doesn't read what you write or receive. Unread marks come from the page's title and need the page to be in English.
 - **Uninstalling:** Vapor never deletes a game itself. Epic can only uninstall from its own library, and Minecraft from Windows' list of apps, so Vapor opens those. Star Citizen is uninstalled in the RSI Launcher. Vapor opens Battle.net for games that Battle.net didn't register with Windows. It watches for 15 minutes for the game to go, and then updates the library.
+- **News alerts** need Vapor to be running. It looks every 30 minutes. To keep it running after you close the window, turn on the system tray in **Settings**. The first look at each source is silent, so old news doesn't set off alerts.
+- **Wishlist:** if it looks empty in Vapor, set **Game details** to Public in your Steam privacy settings. Games you save for later in Discover count as well.
+- **Sales:** Steam announces its sales with dates. Epic has no public list of its paid sales, so Vapor reads Epic's prices from [CheapShark](https://www.cheapshark.com), in US dollars, and takes many new discounts at once as a sale. Sales at Battle.net, EA and RSI are noticed only when their own news says so, and EA only if you follow it. Riot has patch notes only.
 - **Downloads** shows Steam only, and can't pause, cancel or reorder. Steam reports its speed about once a minute, so Vapor estimates progress in between.
 - **Achievements and media** are for Steam games only. Steam keeps some of the achievement details on your PC, so a list can be incomplete.
 - **Covers:** Riot games, Star Citizen, and the Java and Bedrock editions of Minecraft, use one official picture each. Battle.net, Epic and EA games that aren't in the Steam store show their icon.
@@ -78,7 +82,7 @@ Your friends list must be visible in your Steam privacy settings.
 
 Vapor keeps its files in `%LOCALAPPDATA%\Vapor`: `settings.json`, `steam-key.bin` (encrypted by Windows for your account) and `art` (saved covers) and `steam-chat` (the chat page's cookies and cache). **Sign out** clears the chat too.
 
-Covers and store details come from Steam, Riot covers from Riot, Minecraft covers from Microsoft, and Star Citizen covers from Roberts Space Industries. The typeface is [Inter](https://rsms.me/inter/), under the SIL Open Font License.
+Covers and store details come from Steam, Riot covers from Riot, Minecraft covers from Microsoft, and Star Citizen covers from Roberts Space Industries. News comes from the same companies' own sites and from Blizzard, EA and Epic, and Epic's discounts from CheapShark. The typeface is [Inter](https://rsms.me/inter/), under the SIL Open Font License.
 
 | Path | What it holds |
 |---|---|
@@ -87,6 +91,7 @@ Covers and store details come from Steam, Riot covers from Riot, Minecraft cover
 | `app/scan_*.blood` | One scanner for each launcher |
 | `app/removal.blood` | How each launcher uninstalls a game |
 | `app/steam_web.blood`, `app/store.blood` | Steam sign-in, friends and store data |
+| `app/news.blood`, `app/newsroom.blood` | Reading each news source, and choosing what to show and tell |
 | `app/ui_*.blood` | The pages |
 | `app/update.blood`, `host/vapor_update.c` | Finding and downloading a newer Vapor |
 | `host/vapor_chat.c` | Steam's web chat, using Microsoft Edge WebView2 |

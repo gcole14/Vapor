@@ -24,6 +24,7 @@ extern service HostSys {
     fn only_copy() -> i32 = "vapor_only_copy"
     fn tray(on: i32) -> i32 = "vapor_tray"
     fn tray_said() -> u32 = "vapor_tray_said"
+    fn in_front() -> i32 = "vapor_in_front"
     fn notify(text: [u8]) -> i32 = "vapor_notify"
     fn autostart(want: i32) -> i32 = "vapor_autostart"
     fn font(ix: u32, mut out: [u8]) -> u64 = "vapor_font"
