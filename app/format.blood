@@ -1,0 +1,93 @@
+/// Numbers and dates as people say them.
+namespace vapor
+
+priv const DAY: u64 = 86400
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+pub fn plural(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+/// How long before `now` something happened, such as "yesterday". Both are in local time, so
+/// that a day starts at midnight.
+pub fn ago(now: u64, at: u64) -> str {
+    if at == 0 { return "never" }
+    let days = if now > at { now / DAY - at / DAY } else { 0 }
+    if days == 0 { "today" }
+    else if days == 1 { "yesterday" }
+    else if days < 30 { "$days days ago" }
+    else if days < 365 { "${plural(days / 30, "month", "months")} ago" }
+    else { "${plural(days / 365, "year", "years")} ago" }
+}
+
+/// The same for the friends list, such as "3h ago".
+pub fn ago_short(now: u64, at: u64) -> str {
+    let mins = if now > at { (now - at) / 60 } else { 0 }
+    if mins < 1 { "just now" }
+    else if mins < 60 { "${mins}m ago" }
+    else if mins < 1440 { "${mins / 60}h ago" }
+    else if mins < 1440 * 365 { "${mins / 1440}d ago" }
+    else { "over a year ago" }
+}
+
+/// Time played, such as "42h 18m".
+pub fn hours(minutes: u64) -> str {
+    if minutes < 60 { return "${minutes}m" }
+    let m = minutes % 60
+    "${minutes / 60}h ${if m < 10 { "0" } else { "" }}${m}m"
+}
+
+pub fn size_text(bytes: u64) -> str {
+    let mb = bytes / 1_048_576
+    if mb == 0 && bytes > 0 { return "Under 1 MB" }
+    if mb < 1024 { return "$mb MB" }
+    if mb >= 1_048_576 { return "${mb / 1_048_576}.${mb % 1_048_576 * 10 / 1_048_576} TB" }
+    if mb >= 102_400 { return "${mb / 1024} GB" }
+    "${mb / 1024}.${mb % 1024 * 10 / 1024} GB"
+}
+
+/// A download speed, in the units Steam's own page uses.
+pub fn speed_text(bytes_a_second: u64) -> str {
+    if bytes_a_second < 1_000_000 { return "${bytes_a_second / 1000} KB/s" }
+    let tenths = bytes_a_second / 100_000
+    if tenths < 100 { "${tenths / 10}.${tenths % 10} MB/s" } else { "${tenths / 10} MB/s" }
+}
+
+/// How long `bytes` will take, or "" when it isn't moving.
+pub fn left_text(bytes: u64, bytes_a_second: u64) -> str {
+    if bytes_a_second < 1000 { return "" }
+    let mins = (bytes / bytes_a_second + 59) / 60
+    if mins <= 1 { "1 min left" }
+    else if mins < 60 { "$mins min left" }
+    else { "${hours(mins)} left" }
+}
+
+/// A date such as "Dec 10, 2020".
+pub fn date_text(at: u64) -> str {
+    // Howard Hinnant's days-to-civil, for dates after 1970.
+    let z = at / DAY + 719468
+    let era = z / 146097
+    let doe = z % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    "${MONTHS[month - 1]} $day, $year"
+}
+
+/// Splits an edition off a long title, such as "Ghost of Tsushima DIRECTOR'S CUT".
+pub fn split_title(name: str) -> (str, str) {
+    let clean = name.replace("™", "").replace("®", "").replace("©", "")
+    for mark in [": ", " - ", " – "] {
+        if (try clean.rfind(mark)).ok() is .Some(at) {
+            let tail = clean[at + mark.len()..].trim()
+            if at > 2 && (tail.ends_with("Edition") || tail.ends_with("EDITION") || tail.ends_with("Cut") || tail.ends_with("CUT")) {
+                return (clean[..at].trim(), tail)
+            }
+        }
+    }
+    for tail in ["DIRECTOR'S CUT", "Director's Cut", "Game of the Year Edition", "Definitive Edition", "Enhanced Edition", "Complete Edition", "Deluxe Edition"] {
+        if clean.ends_with(" $tail") { return (clean[..clean.len() - tail.len()].trim(), tail.clone()) }
+    }
+    (clean.trim(), "")
+}

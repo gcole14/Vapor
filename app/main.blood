@@ -1,0 +1,101 @@
+/// Vapor: one library for Steam, Riot, Battle.net, Epic, EA, Minecraft and RSI games.
+namespace vapor
+
+priv const FAST: i64 = 60
+priv const SLOW: i64 = 1000
+/// In the tray, choosing Open should feel quick.
+priv const HIDDEN: i64 = 250
+/// Decoding pictures may hold up a frame this long, in nanoseconds.
+priv const ART_BUDGET: i64 = 12_000_000
+
+priv fn unix_now() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, HostSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live } {
+        if HostSys.only_copy() == 0 { return 0 }
+        let at = find_places()
+        let s = State.new()
+        s.now = unix_now()
+        s.zone = HostSys.utc_offset().to_i64() * 60
+        s.country = country()
+        s.autostart = HostSys.autostart(-1) == 1
+        load_settings(mut s, at)
+        // The scan looks on every drive.
+        watch_disks(mut s)
+        scan(mut s, at)
+        start(mut s)
+        refresh_account(mut s)
+
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let fonts = unpack_fonts(at)
+        for i in 0..FACES.len() { r.font(FACES[i], if fonts.is_empty() { FALLBACKS[i] } else { fonts[i] }) }
+        r.font(ICONS, at.icons)
+        let turn: u64 = 0
+        let dressed = false
+        let titles: u32 = 0
+        while r.next(mut s,
+            { s, mut sh =>
+                sh.window_with(ui.app.MAIN, "Vapor", ui.app.WindowSpec {
+                    kind: .Standard { initial_size: ui.app.Size.new(1440.0, 880.0), min: .Some(ui.app.Size.new(760.0, 560.0)), close: .Ask, visible: !s.hidden }
+                    capacity: 8192
+                })
+                sh.on_close(.CloseWindow)
+                sh.every("tick", std.time.millis(if s.busy() { FAST } else if s.hidden { HIDDEN } else { SLOW }), .Tick)
+            },
+            { _, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut cmds =>
+                if msg is .StoreFind { text } { cmds.after(std.time.millis(400), .StoreSearch { text: text.clone() }) }
+                update(mut s, move msg)
+                if s.palette_focus {
+                    s.palette_focus = false
+                    cmds.focus(palette_field())
+                }
+                if s.store_focus {
+                    s.store_focus = false
+                    cmds.focus(store_field(s))
+                }
+                if s.quit { cmds.quit() }
+            }) {
+            if !dressed { dressed = HostSys.dress_window(BASE) == 1 }
+            turn += 1
+            on_time(mut s, unix_now())
+            collect(mut s)
+            watch_downloads(mut s)
+            let gone = queue_art(mut s, at, turn)
+            act(mut s, at)
+            tend_chat(mut s, mut titles)
+            watch_disks(mut s)
+            if tend_update(mut s, at) { r.request_quit() }
+
+            let _ = HostSys.tray(if s.saved.tray { 1 } else { 0 })
+            let said = HostSys.tray_said()
+            if said & 2 != 0 { r.request_quit() }
+            if said & 1 != 0 || s.hidden && !s.saved.tray {
+                s.hidden = false
+                r.invalidate(ui.app.MAIN)
+                HostSys.front()
+            }
+
+            let changed = !gone.is_empty()
+            for id in gone { let _ = r.with_window(ui.app.MAIN) { mut w => w.release_image(id) } }
+            let begun = std.sys.Clock.wall().ns
+            while std.sys.Clock.wall().ns - begun < ART_BUDGET {
+                let .Some((src, img)) = decode_next(mut s, at) else { break }
+                changed = true
+                let shown: Art = .Failed
+                if img is .Some(pic) {
+                    let _ = r.with_window(ui.app.MAIN) { mut w =>
+                        let id = w.upload_image(pic.pixels.view_of(), pic.w.to_u64(), pic.h.to_u64())
+                        if !id.is_none() { shown = .Ready { image: id, w: pic.w.to_f32(), h: pic.h.to_f32(), used: turn } }
+                    }
+                }
+                s.art.insert(src.clone(), shown)
+            }
+            if changed { r.invalidate(ui.app.MAIN) }
+        }
+        HostSys.chat_close()
+        let _ = HostSys.tray(0)
+        0
+    }
+}

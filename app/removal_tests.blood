@@ -1,0 +1,98 @@
+namespace vapor
+
+priv const LIST: str = "Riot Game valorant.live\tB:/Riot/VALORANT/live\t\"C:\\Riot\\RiotClientServices.exe\" --uninstall-product=valorant --uninstall-patchline=live\nDiablo IV\tC:\\Games\\Diablo IV\\\t\"C:\\ProgramData\\Battle.net\\Agent\\Blizzard Uninstaller.exe\" --lang=enUS --uid=fenris --displayname=\"Diablo IV\"\n{GUID}\tC:\\EA Games\\Sims\t\"C:\\Program Files\\Common Files\\EAInstaller\\Sims\\Cleanup.exe\" uninstall_game -autologging\nBad\tC:\\Bad\tMsiExec.exe /X{1}\nbroken line\n"
+
+priv fn here(source: Source, id: str, dir: str) -> Game { Game { key: "$id", source, id: id.clone(), name: id.clone(), dir: dir.clone() } }
+
+test "each launcher's own uninstaller is found" {
+    let programs = read_programs(LIST)
+    assert programs.len() == 4
+    assert remover(steam_game("10", "Ten"), programs) == .Uri("steam://uninstall/10")
+    assert remover(steam_game("10;x", "Ten"), programs) == .Nothing
+    assert remover(here(.Riot, "valorant.live", "x"), programs) == .Exe { path: "C:/Riot/RiotClientServices.exe", args: "--uninstall-product=valorant --uninstall-patchline=live" }
+    assert remover(here(.Blizzard, "fenris", "c:/games/diablo iv"), programs) == .Exe { path: "C:/ProgramData/Battle.net/Agent/Blizzard Uninstaller.exe", args: "--lang=enUS --uid=fenris --displayname=\"Diablo IV\"" }
+    assert remover(here(.Ea, "1", "C:/EA Games/Sims"), programs) == .Exe { path: "C:/Program Files/Common Files/EAInstaller/Sims/Cleanup.exe", args: "uninstall_game -autologging" }
+    // Never a program that only shares part of the folder, one without a full path, or none at all.
+    assert remover(here(.Ea, "1", "C:/EA Games"), programs) == .Nothing && remover(here(.Ea, "1", ""), programs) == .Nothing
+    assert remover(here(.Ea, "1", "C:/Bad"), programs) == .Nothing
+    let away = steam_game("10", "Ten")
+    away.installed = false
+    assert remover(away, programs) == .Nothing
+    assert riot_listed(here(.Riot, "valorant.live", ""), programs) && !riot_listed(here(.Riot, "bacon.live", ""), programs)
+    assert riot_listed(here(.Riot, "bacon.live", ""), [])
+}
+
+test "a Battle.net game that Windows doesn't list opens Battle.net instead" {
+    let g = here(.Blizzard, "wowf", "C:/World of Warcraft")
+    assert remover(g, read_programs(LIST)) == .Nothing
+    let programs = read_programs("$LIST\nBattle.net\tC:\\Battle.net\t\"C:\\Agent\\Blizzard Uninstaller.exe\" --uid=battle.net")
+    g.remove = remover(g, programs)
+    assert g.remove == .Exe { path: "C:/Battle.net/Battle.net.exe", args: "" } && g.by_hand()
+    assert removal_words(g).1 == "Open Battle.net"
+    let listed = here(.Blizzard, "fenris", "C:/Games/Diablo IV")
+    listed.remove = remover(listed, programs)
+    assert !listed.by_hand() && removal_words(listed).1 == "Uninstall"
+}
+
+test "commands with and without quotes are read, and others refused" {
+    assert read_command("C:\\A b\\Un.EXE /S now") == .Exe { path: "C:/A b/Un.EXE", args: "/S now" }
+    assert read_command("\"C:\\A\\u.exe\"") == .Exe { path: "C:/A/u.exe", args: "" }
+    for bad in ["", "\"", "\"C:\\a.exe", "\"\" x", "cmd.exe /c del", "\\\\pc\\share\\u.exe", "C:\\a.bat", "é.exe"] { assert read_command(bad) == .Nothing }
+}
+
+test "uninstalling asks first, starts once, and says when the game has gone" {
+    let s = State.new()
+    s.now = 100
+    let g = steam_game("10", "Ten")
+    g.remove = .Uri("steam://uninstall/10")
+    let stuck = here(.Ea, "7", "")
+    s.local = [move g, move stuck]
+    rebuild(mut s)
+    update(mut s, .RemoveNow)
+    update(mut s, .Remove { key: "7" })
+    update(mut s, .Remove { key: "gone" })
+    assert s.asking == "" && s.acts.is_empty()
+
+    update(mut s, .Remove { key: "steam:10" })
+    assert s.asking == "steam:10" && s.acts.is_empty()
+    update(mut s, .Back)
+    assert s.asking == "" && s.acts.is_empty() && s.leaving.is_empty()
+
+    update(mut s, .OpenGame { key: "steam:10" })
+    s.acts = []
+    update(mut s, .Remove { key: "steam:10" })
+    update(mut s, .RemoveNow)
+    update(mut s, .RemoveNow)
+    assert s.acts == [Act.Open { uri: "steam://uninstall/10" }] && s.asking == "" && s.leaving.len() == 1
+
+    s.acts = []
+    on_time(mut s, 101)
+    assert !s.acts.any({ a => a == .Scan })
+    on_time(mut s, 105)
+    assert s.acts.any({ a => a == .Scan })
+    see_gone(mut s)
+    assert s.leaving.len() == 1 && s.open_game == "steam:10"
+
+    s.disks_at = 999
+    s.local = []
+    rebuild(mut s)
+    see_gone(mut s)
+    assert s.leaving.is_empty() && s.open_game == "" && s.disks_at == 0
+    assert s.acts.any({ a => a == .Notify { text: "Ten is uninstalled" } })
+}
+
+test "a cancelled uninstall is forgotten after a while" {
+    let s = State.new()
+    s.now = 100
+    let g = steam_game("10", "Ten")
+    g.remove = .Uri("steam://uninstall/10")
+    s.local = [move g]
+    rebuild(mut s)
+    update(mut s, .Remove { key: "steam:10" })
+    update(mut s, .RemoveNow)
+    on_time(mut s, 1001)
+    assert s.leaving.is_empty()
+    s.acts = []
+    on_time(mut s, 1100)
+    assert !s.acts.any({ a => a == .Scan }) && s.games.len() == 1
+}

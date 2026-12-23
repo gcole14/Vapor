@@ -1,0 +1,46 @@
+/// Finds Epic games from the launcher's install manifests.
+namespace vapor
+
+/// The game in one `.item` manifest. Add-ons, tools and unfinished installs give `.None`.
+pub fn epic_game(text: str) -> Option<Game> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(text))
+    let app = c.str_or("AppName", "")?
+    let name = c.str_or("DisplayName", "")?
+    let main = c.str_or("MainGameAppName", "")?
+    if app.is_empty() || name.is_empty() || !c.bool_or("bIsApplication", true)? || c.bool_or("bIsIncompleteInstall", false)? {
+        return .None
+    }
+    if !main.is_empty() && main != app { return .None }
+    let ns = c.str_or("CatalogNamespace", "")?
+    let item = c.str_or("CatalogItemId", "")?
+    let id = ""
+    if !ns.is_empty() && !item.is_empty() { id = "$ns:$item:$app" } else { id = app.clone() }
+    let link = "com.epicgames.launcher://apps/"
+    std.enc.push_percent(mut link, id, .Component)
+    link.push("?action=launch&silent=true")
+    let dir = c.str_or("InstallLocation", "")?.replace("\\", "/")
+    let exe = c.str_or("LaunchExecutable", "")?
+    .Some(Game {
+        key: "epic:$app"
+        source: .Epic
+        id: move app
+        name: move name
+        bytes: c.u64_or("InstallSize", 0)?
+        launch: .Uri(link)
+        icon: if exe.is_empty() { "" } else { "$dir/$exe" }
+        dir: move dir
+    })
+}
+
+/// `dir` is the launcher's `Manifests` folder.
+pub fn epic_scan(dir: str) -> Vec<Game> needs { std.sys.Fs } {
+    let games: Vec<Game> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.ends_with(".item") { continue }
+        let found = try epic_game(std.sys.Fs.read_text("$dir/${e.name}") ?? "")
+        if move found is .Ok(maybe) {
+            if move maybe is .Some(g) { games.push(move g) }
+        }
+    }
+    games
+}

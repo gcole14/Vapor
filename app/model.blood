@@ -1,0 +1,165 @@
+/// What Vapor knows about games, friends and the store.
+namespace vapor
+
+@derive(Copy, Eq, Show)
+pub enum Source { Steam, Riot, Blizzard, Epic, Ea, Minecraft, Rsi }
+
+pub const SOURCES: [Source; 7] = [Source.Steam, Source.Riot, Source.Blizzard, Source.Epic, Source.Ea, Source.Minecraft, Source.Rsi]
+
+pub fn Source.label(s: Source) -> str {
+    match s {
+        .Steam => "Steam"
+        .Riot => "Riot Games"
+        .Blizzard => "Battle.net"
+        .Epic => "Epic Games"
+        .Ea => "EA app"
+        .Minecraft => "Minecraft"
+        .Rsi => "RSI Launcher"
+    }
+}
+
+/// How a game starts: a launcher link, an installed program with arguments, or an app from the
+/// Microsoft Store.
+@derive(Eq, Show)
+pub enum Launch {
+    Nothing
+    Uri { uri: str }
+    Exe { path: str, args: str }
+    App { id: str }
+}
+
+pub struct Game {
+    /// Unique across launchers, such as `steam:413150`.
+    pub key: str
+    pub source: Source
+    /// The launcher's own id. For Steam, the app id.
+    pub id: str
+    pub name: str
+    pub installed: bool = true
+    pub dir: str = ""
+    pub bytes: u64 = 0
+    /// Unix seconds, or 0 if unknown.
+    pub played_at: u64 = 0
+    pub updated_at: u64 = 0
+    pub minutes: u64 = 0
+    /// Steam has this game's saves in its cloud, up to date.
+    pub synced: bool = false
+    pub launch: Launch = .Nothing
+    /// What uninstalls it. `.Nothing` when it isn't installed or Vapor found no way.
+    pub remove: Launch = .Nothing
+    /// Artwork: a file path or an https link. Empty when there is none.
+    pub cover: str = ""
+    pub hero: str = ""
+    pub wide: str = ""
+    /// An .exe or .ico, or a .png, to take an icon from when there is no cover.
+    pub icon: str = ""
+}
+
+pub struct Friend {
+    pub id: str
+    pub name: str
+    pub avatar: str = ""
+    /// Steam's persona state: 0 is offline.
+    pub state: u64 = 0
+    /// Unix seconds, or 0 if Steam doesn't say.
+    pub seen_at: u64 = 0
+    pub game: str = ""
+    pub app: str = ""
+    /// `ip:port` when the friend is on a server Steam can connect to.
+    pub server: str = ""
+    pub lobby: str = ""
+}
+
+pub fn Friend.playing(f: Friend) -> bool { !f.game.is_empty() }
+
+pub fn Friend.online(f: Friend) -> bool { f.state != 0 }
+
+pub fn Friend.joinable(f: Friend) -> bool { !join_link(f).is_empty() }
+
+/// The Steam account last used on this PC.
+pub struct Profile {
+    pub id: str = ""
+    pub name: str = ""
+    /// A picture file, or "".
+    pub avatar: str = ""
+}
+
+/// What the Steam store says about a game.
+pub struct Item {
+    pub id: u64
+    /// Steam's app type: 0 is a game.
+    pub kind: u64 = 0
+    pub name: str = ""
+    pub about: str = ""
+    pub maker: str = ""
+    /// Unix seconds, or 0 when unknown.
+    pub released: u64 = 0
+    pub coming: bool = false
+    pub free: bool = false
+    /// Written out for the buyer's country, such as `$17.99`.
+    pub price: str = ""
+    pub was: str = ""
+    pub percent_off: u64 = 0
+    /// Only for adults, so never put forward on a shelf.
+    pub adult: bool = false
+    pub tags: Vec<u64> = []
+    /// Links to artwork. `wide` is 616 by 353, `header` 460 by 215.
+    pub wide: str = ""
+    pub header: str = ""
+    pub cover: str = ""
+    pub hero: str = ""
+    pub shots: Vec<str> = []
+}
+
+pub struct Shelf {
+    pub title: str
+    pub ids: Vec<u64>
+}
+
+pub struct Medal {
+    pub id: str
+    pub name: str
+    pub about: str = ""
+    pub icon: str = ""
+    pub done: bool = false
+    /// Unix seconds, or 0 if not unlocked.
+    pub at: u64 = 0
+}
+
+/// Achievements as Steam last saved them. `list` holds only the ones Steam keeps on this PC.
+pub struct Medals {
+    pub total: u64 = 0
+    pub done: u64 = 0
+    pub list: Vec<Medal> = []
+}
+
+/// Positions of the two to put forward: the newest, and the next to go for.
+pub fn Medals.highlights(m: Medals) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for n in 0..m.list.len() {
+        if out.len() >= 2 { break }
+        if out.is_empty() || !m.list[n].done { out.push(n) }
+    }
+    out
+}
+
+/// What is read from disk when a game's page opens.
+pub struct Detail {
+    pub key: str = ""
+    pub medals: Medals = Medals {}
+    /// Screenshots the player took, newest first.
+    pub shots: Vec<str> = []
+}
+
+/// A game Steam is fetching, or will.
+pub struct Download {
+    /// The app id.
+    pub id: str
+    pub key: str
+    pub name: str
+    pub done: u64 = 0
+    pub total: u64 = 0
+    /// Steam is working on it now.
+    pub running: bool = false
+    pub paused: bool = false
+}

@@ -1,0 +1,61 @@
+/// Achievements and screenshots that the Steam client keeps on this PC.
+namespace vapor
+
+priv fn medal(c: std.json.Cursor) -> Medal fails { std.json.Bad } {
+    Medal {
+        id: c.str_or("strID", "")?
+        name: c.str_or("strName", "")?
+        about: c.str_or("strDescription", "")?
+        icon: c.str_or("strImage", "")?
+        done: c.bool_or("bAchieved", false)?
+        at: c.u64_or("rtUnlocked", 0)?
+    }
+}
+
+/// Reads one game's file from Steam's library cache, which is a list of `[name, {data}]` pairs.
+pub fn read_medals(json: [u8]) -> Medals fails { std.json.Bad } {
+    let out = Medals {}
+    let sections = std.json.Cursor.new(json)
+    while sections.next_elem()? is .Some(pair) {
+        if pair.index(0)?.as_str()? != "achievements" { continue }
+        let .Some(data) = pair.index(1)?.opt_field("data")? else { continue }
+        out.total = data.u64_or("nTotal", 0)?
+        out.done = data.u64_or("nAchieved", 0)?
+        // One achievement can be in more than one of these.
+        for part in ["vecHighlight", "vecAchievedHidden", "vecUnachieved"] {
+            let .Some(list) = data.opt_field(part)? else { continue }
+            while list.next_elem()? is .Some(c) {
+                let m = medal(c)?
+                if m.name.is_empty() || out.list.any({ have => have.id == m.id }) { continue }
+                if !m.icon.starts_with("https://") { m.icon = "" }
+                out.list.push(move m)
+            }
+        }
+    }
+    // Newest first, then the ones still to get.
+    out.list.sort_by { a, b => b.at.cmp(a.at) }
+    out
+}
+
+/// The player's own screenshots, newest first. Steam names them by date and time.
+pub fn screenshots(userdata: str, id: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if userdata.is_empty() || id.is_empty() { return out }
+    let dir = "$userdata/760/remote/$id/screenshots"
+    let entries = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        let name = std.text.lower(e.name)
+        if name.ends_with(".jpg") || name.ends_with(".png") { out.push("$dir/${e.name}") }
+    }
+    out.sort_by { a, b => b.cmp(a) }
+    out
+}
+
+pub fn steam_detail(userdata: str, g: Game) -> Detail needs { std.sys.Fs } {
+    let out = Detail { key: g.key.clone() }
+    if g.source != .Steam || userdata.is_empty() { return out }
+    out.shots = screenshots(userdata, g.id)
+    let text = std.sys.Fs.read_text("$userdata/config/librarycache/${g.id}.json") ?? ""
+    if !text.is_empty() { out.medals = read_medals(std.bytes.of_str(text)) catch { std.json.Bad { .. } => Medals {} } }
+    out
+}

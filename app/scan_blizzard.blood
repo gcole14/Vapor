@@ -1,0 +1,136 @@
+/// Finds Battle.net games from the Agent's `product.db`, a protocol buffer.
+namespace vapor
+
+/// Reads just enough protobuf to walk nested messages. A bad length ends the walk.
+@derive(Copy)
+priv struct Wire { at: u64, end: u64 }
+
+@derive(Copy)
+priv struct WireField { tag: u64, from: u64, to: u64 }
+
+priv fn wire_varint(src: [u8], mut w: Wire) -> u64 {
+    let v: u64 = 0
+    let shift: u64 = 0
+    while w.at < w.end && shift < 63 {
+        let b = src[w.at].to_u64()
+        w.at += 1
+        v |= (b & 127) << shift
+        if b < 128 { return v }
+        shift += 7
+    }
+    w.at = w.end
+    v
+}
+
+/// The next length-delimited field. Other kinds are skipped.
+priv fn wire_next(src: [u8], mut w: Wire) -> Option<WireField> {
+    while w.at < w.end {
+        let key = wire_varint(src, mut w)
+        let kind = key & 7
+        if kind == 0 {
+            let _ = wire_varint(src, mut w)
+        } else if kind == 2 {
+            let n = wire_varint(src, mut w)
+            if n > w.end - w.at { return .None }
+            let from = w.at
+            w.at += n
+            return .Some(WireField { tag: key >> 3, from, to: from + n })
+        } else {
+            let n: u64 = if kind == 1 { 8 } else if kind == 5 { 4 } else { return .None }
+            if n > w.end - w.at { return .None }
+            w.at += n
+        }
+    }
+    .None
+}
+
+pub struct BlizzardInstall {
+    pub code: str
+    pub dir: str
+}
+
+pub fn blizzard_installs(db: [u8]) -> Vec<BlizzardInstall> {
+    let out: Vec<BlizzardInstall> = []
+    let top = Wire { at: 0, end: db.len() }
+    while wire_next(db, mut top) is .Some(product) {
+        if product.tag != 1 { continue }
+        let code = ""
+        let dir = ""
+        let fields = Wire { at: product.from, end: product.to }
+        while wire_next(db, mut fields) is .Some(f) {
+            if f.tag == 2 { code = std.text.from_utf8_lossy(db[f.from..f.to]) }
+            if f.tag == 3 {
+                let settings = Wire { at: f.from, end: f.to }
+                while wire_next(db, mut settings) is .Some(s) {
+                    if s.tag == 1 { dir = std.text.from_utf8_lossy(db[s.from..s.to]) }
+                }
+            }
+        }
+        if !code.is_empty() && !dir.is_empty() { out.push(BlizzardInstall { code: move code, dir: dir.replace("\\", "/") }) }
+    }
+    out
+}
+
+/// Product code, name, and the id Battle.net's `launch` command takes.
+priv const BLIZZARD_GAMES: [(str, str, str); 17] = [
+    ("wow", "World of Warcraft", "WoW"),
+    ("wow_classic", "World of Warcraft Classic", "WoWC"),
+    ("wow_classic_era", "World of Warcraft Classic Era", "WoWC"),
+    ("pro", "Overwatch", "Pro"),
+    ("fenris", "Diablo IV", "Fen"),
+    ("osi", "Diablo II: Resurrected", "OSI"),
+    ("d3", "Diablo III", "D3"),
+    ("anbs", "Diablo Immortal", "ANBS"),
+    ("hsb", "Hearthstone", "WTCG"),
+    ("hero", "Heroes of the Storm", "Hero"),
+    ("s1", "StarCraft", "S1"),
+    ("s2", "StarCraft II", "S2"),
+    ("w1r", "Warcraft: Remastered", "W1R"),
+    ("w2r", "Warcraft II: Remastered", "W2R"),
+    ("w3", "Warcraft III: Reforged", "W3"),
+    ("gryphon", "Warcraft Rumble", "GRY"),
+    ("auks", "Call of Duty", "AUKS"),
+]
+
+/// The program to show an icon from: the game's own launcher if it has one.
+priv fn blizzard_exe(dir: str) -> str needs { std.sys.Fs } {
+    let first = ""
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !(e.kind is .File) || !e.name.ends_with(".exe") { continue }
+        if e.name.ends_with(" Launcher.exe") { return "$dir/${e.name}" }
+        if first.is_empty() { first = "$dir/${e.name}" }
+    }
+    first
+}
+
+/// `db_path` is the Agent's product.db.
+pub fn blizzard_scan(db_path: str) -> Vec<Game> needs { std.sys.Fs } {
+    let games: Vec<Game> = []
+    let db = std.sys.Fs.read(db_path) ?? []
+    let installs = blizzard_installs(db)
+    let client = ""
+    for i in installs { if i.code == "bna" { client = "${i.dir}/Battle.net.exe" } }
+    for i in installs {
+        if i.code == "bna" || i.code == "agent" || !(std.sys.Fs.exists(i.dir) ?? false) { continue }
+        let exe = blizzard_exe(i.dir)
+        // A product Vapor has no launch id for is named by its folder and starts its own launcher.
+        let name = std.path.file_name_in(.Windows, i.dir) ?? i.code.clone()
+        let launch = Launch.Exe { path: if exe.is_empty() { client.clone() } else { exe.clone() }, args: "" }
+        for (code, known, id) in BLIZZARD_GAMES {
+            if code == i.code && !client.is_empty() {
+                name = known.clone()
+                launch = .Exe { path: client.clone(), args: "--exec=\"launch $id\"" }
+            }
+        }
+        games.push(Game {
+            key: "blizzard:${i.code}"
+            source: .Blizzard
+            id: i.code.clone()
+            name: move name
+            dir: i.dir.clone()
+            launch: move launch
+            icon: move exe
+        })
+    }
+    games
+}

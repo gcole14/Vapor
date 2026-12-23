@@ -1,0 +1,163 @@
+/// The Windows calls Vapor needs, written in C in `host/vapor_host.c`.
+namespace vapor
+
+extern service HostSys {
+    fn http_start(id: u64, url: [u8], body: [u8]) -> i32 = "vapor_http_start"
+    fn http_next(mut id: u64, mut status: u32, mut len: u64) -> i32 = "vapor_http_next"
+    fn http_take(id: u64, mut out: [u8]) -> u64 = "vapor_http_take"
+    fn auth_listen() -> u32 = "vapor_auth_listen"
+    fn auth_poll(mut out: [u8]) -> u64 = "vapor_auth_poll"
+    fn auth_stop() = "vapor_auth_stop"
+    fn reg_read(root: u32, key: [u8], name: [u8], mut out: [u8]) -> u64 = "vapor_reg_read"
+    fn seal(plain: [u8], mut out: [u8]) -> u64 = "vapor_seal"
+    fn unseal(sealed: [u8], mut out: [u8]) -> u64 = "vapor_unseal"
+    fn open_uri(uri: [u8]) -> i32 = "vapor_open_uri"
+    fn country(mut out: [u8]) -> u64 = "vapor_country"
+    fn run(exe: [u8], args: [u8]) -> i32 = "vapor_run"
+    fn programs(mut out: [u8]) -> u64 = "vapor_programs"
+    fn store_app(family: [u8], mut out: [u8]) -> u64 = "vapor_store_app"
+    fn start_app(id: [u8]) -> i32 = "vapor_start_app"
+    fn clipboard(text: [u8]) -> i32 = "vapor_clipboard"
+    fn icon(path: [u8], size: u32, mut out: [u8]) -> i32 = "vapor_icon"
+    fn dress_window(rgb: u32) -> i32 = "vapor_dress_window"
+    fn front() = "vapor_front"
+    fn only_copy() -> i32 = "vapor_only_copy"
+    fn tray(on: i32) -> i32 = "vapor_tray"
+    fn tray_said() -> u32 = "vapor_tray_said"
+    fn notify(text: [u8]) -> i32 = "vapor_notify"
+    fn autostart(want: i32) -> i32 = "vapor_autostart"
+    fn font(ix: u32, mut out: [u8]) -> u64 = "vapor_font"
+    fn open_folder(dir: [u8]) -> i32 = "vapor_open_folder"
+    fn utc_offset() -> i32 = "vapor_utc_offset"
+    fn disk(ix: u32, mut name: [u8], mut free: u64, mut total: u64) -> u64 = "vapor_disk"
+    fn chat_start(dir: [u8], rgb: u32) = "vapor_chat_start"
+    fn chat_state() -> i32 = "vapor_chat_state"
+    fn chat_place(shown: i32, asleep: i32, left: i32, top: i32, right: i32, bottom: i32) = "vapor_chat_place"
+    fn chat_friend(id: [u8]) = "vapor_chat_friend"
+    fn chat_groups(on: i32) = "vapor_chat_groups"
+    fn chat_title(mut turn: u32, mut out: [u8]) -> u64 = "vapor_chat_title"
+    fn chat_forget(dir: [u8]) = "vapor_chat_forget"
+    fn chat_close() = "vapor_chat_close"
+    fn update_fetch(url: [u8], path: [u8], sha: [u8], size: u64) -> i32 = "vapor_update_fetch"
+    fn update_state(mut got: u64) -> i32 = "vapor_update_state"
+    fn page_size(mut w: u32, mut h: u32) = "vapor_page_size"
+}
+
+pub struct Reply {
+    pub id: u64
+    pub status: u32
+    pub body: Vec<u8>
+}
+
+/// The next finished request, if any.
+pub fn next_reply() -> Option<Reply> needs { HostSys } {
+    let id: u64 = 0
+    let status: u32 = 0
+    let len: u64 = 0
+    if HostSys.http_next(mut id, mut status, mut len) == 0 { return .None }
+    let body = std.Vec.zeroed_u8(len)
+    let n = HostSys.http_take(id, mut body)
+    body.truncate(n)
+    .Some(Reply { id, status, body: move body })
+}
+
+/// Where the browser was sent after sign-in, or "" while waiting.
+pub fn poll_redirect() -> str needs { HostSys } {
+    let buf = std.Vec.zeroed_u8(16384)
+    let n = HostSys.auth_poll(mut buf)
+    std.text.from_utf8_lossy(buf.view_of()[0..n])
+}
+
+@derive(Copy)
+pub enum Hive { CurrentUser, Machine }
+
+pub fn registry(hive: Hive, key: str, name: str) -> str needs { HostSys } {
+    let buf = std.Vec.zeroed_u8(2048)
+    let root: u32 = match hive { .CurrentUser => 0, .Machine => 1 }
+    let n = HostSys.reg_read(root, std.bytes.of_str(key), std.bytes.of_str(name), mut buf)
+    std.text.from_utf8_lossy(buf.view_of()[0..n])
+}
+
+/// The programs that Windows lists as installed.
+pub fn installed_programs() -> Vec<Program> needs { HostSys } {
+    let buf = std.Vec.zeroed_u8(524_288)
+    let n = HostSys.programs(mut buf)
+    read_programs(std.text.from_utf8_lossy(buf.view_of()[0..n]))
+}
+
+/// Looks up an app from the Microsoft Store by its package family.
+pub fn store_app(family: str) -> StoreApp needs { HostSys } {
+    let buf = std.Vec.zeroed_u8(4096)
+    let n = HostSys.store_app(std.bytes.of_str(family), mut buf)
+    let parts = std.text.from_utf8_lossy(buf.view_of()[0..n]).split("\n")
+    if parts.len() != 2 { return StoreApp {} }
+    StoreApp { id: parts[0].clone(), dir: parts[1].replace("\\", "/") }
+}
+
+/// This PC's two-letter country code.
+pub fn country() -> str needs { HostSys } {
+    let buf = std.Vec.zeroed_u8(2)
+    if HostSys.country(mut buf) == 2 { std.text.from_utf8_lossy(buf.view_of()) } else { "US" }
+}
+
+/// Encrypts `text` so that only this Windows account can read it back.
+pub fn seal(text: str) -> Vec<u8> needs { HostSys } {
+    let buf = std.Vec.zeroed_u8(4096)
+    let n = HostSys.seal(std.bytes.of_str(text), mut buf)
+    buf.truncate(n)
+    buf
+}
+
+pub fn unseal(sealed: [u8]) -> str needs { HostSys } {
+    let buf = std.Vec.zeroed_u8(4096)
+    let n = HostSys.unseal(sealed, mut buf)
+    std.text.from_utf8_lossy(buf.view_of()[0..n])
+}
+
+pub fn program_icon(path: str, size: u32) -> Option<image.Image> needs { HostSys } {
+    let side = size.to_u64()
+    let buf = std.Vec.zeroed_u8(side * side * 4)
+    if HostSys.icon(std.bytes.of_str(path), size, mut buf) == 0 { return .None }
+    .Some(image.Image { w: size, h: size, pixels: move buf })
+}
+
+/// Keeps Steam's web chat in the hole that the page leaves for it, and learns how it is doing.
+pub fn tend_chat(mut s: State, mut turn: u32) needs { HostSys } {
+    s.chat = match HostSys.chat_state() {
+        0 => .Off
+        1 => .Loading
+        2 => .SignIn
+        3 => .Ready
+        4 => .NoRuntime
+        _ => .Failed
+    }
+    let buf = std.Vec.zeroed_u8(512)
+    let n = HostSys.chat_title(mut turn, mut buf)
+    if n > 0 { chat_title(mut s, std.text.from_utf8_lossy(buf.view_of()[0..n])) }
+    HostSys.chat_groups(if s.people == .Groups { 1 } else { 0 })
+    let w: u32 = 0
+    let h: u32 = 0
+    HostSys.page_size(mut w, mut h)
+    let hole = chat_hole(s, w.to_f32() / 100.0, h.to_f32() / 100.0)
+    let covered = s.menu != .Closed || s.palette || !s.asking.is_empty() || !s.zoom.is_empty()
+    if hole is .Some((left, top)) && !s.hidden { HostSys.chat_place(1, if covered { 1 } else { 0 }, left.to_i32(), top.to_i32(), 0, 0) }
+    else { HostSys.chat_place(0, 0, 0, 0, 0, 0) }
+}
+
+priv const DISKS_EVERY: u64 = 20
+
+/// Keeps the drives' free space up to date.
+pub fn watch_disks(mut s: State) needs { HostSys } {
+    if s.hidden || s.now < s.disks_at { return }
+    s.disks_at = s.now + DISKS_EVERY
+    let found: Vec<Disk> = []
+    for ix in 0..26u32 {
+        let buf = std.Vec.zeroed_u8(128)
+        let free: u64 = 0
+        let total: u64 = 0
+        let n = HostSys.disk(ix, mut buf, mut free, mut total)
+        if n < 2 || total == 0 { continue }
+        found.push(Disk { letter: std.text.from_utf8_lossy(buf.view_of()[0..2]), name: std.text.from_utf8_lossy(buf.view_of()[2..n]), free, total })
+    }
+    s.disks = move found
+}

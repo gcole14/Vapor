@@ -1,0 +1,94 @@
+# Vapor
+
+One library for your Steam, Riot, Battle.net, Epic, EA, Minecraft and RSI (Star Citizen) games, with Steam friends and the Steam store. A native Windows app written in [Blood](https://blood-lang.org).
+
+## Install
+
+Download **[Vapor-Setup.exe](https://github.com/gcole14/Vapor/releases/latest/download/Vapor-Setup.exe)** and run it. You need Windows 10 (1809 or later) or 11, 64-bit. It installs for your account only, so it doesn't ask for an administrator.
+
+The installer isn't signed yet, so Windows may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
+
+Vapor looks for a new version every two minutes. When there is one, **Update and restart** appears at the top of the window. Nothing is downloaded until you choose it.
+
+## What it does
+
+- **Home:** your last game, recent games and friends who are online.
+- **Library:** finds installed games from all seven launchers and starts them. With a Steam key it also lists games you own but haven't installed. Sort, filter, mark favourites and make collections.
+- **Uninstall:** use the bin on a game in the library, or its **…** menu. Vapor asks first, then runs the uninstaller that the game's launcher registered with Windows.
+- **Game pages:** screenshots, achievements, install size, and links to a game's files and settings.
+- **Discover:** browse, search and read Steam store pages. Buying and installing happen in the Steam app.
+- **Downloads:** Steam downloads in progress, waiting and finished.
+- **Friends:** see who is playing what, join open lobbies and servers, and chat. The conversation is Steam's own web chat, shown inside Vapor.
+- **Storage:** point at the drive icon beside Settings to see the room left on each drive.
+- **Quick launch:** press **Ctrl+K** anywhere, type a name and press Enter to play.
+
+Vapor can also start with Windows, stay in the system tray when you close it, and tell you when a friend starts playing or a download finishes. All of these are in **Settings**.
+
+## Build
+
+You need Windows 10 or 11 (x64) and:
+
+- Blood 0.0.19
+- LLVM 21.1.8 (`clang`, `lld-link`)
+- Visual Studio Build Tools 2022 with the C++ tools and a Windows SDK
+
+```powershell
+.\build.ps1          # writes dist\Vapor.exe
+.\build.ps1 -Test    # checks, lints and tests first
+.\build.ps1 -Out C:\Temp\Vapor.exe    # writes somewhere else
+```
+
+Close Vapor before you build, because Windows won't replace a program that is running.
+
+## Release
+
+1. Set the new version in `package.blood` and `app/ui_settings.blood`, and describe it in `CHANGELOG.md`.
+2. Commit and push.
+3. Run `.\release.ps1 -Publish`. It tests and builds Vapor, makes the installer, and publishes both on GitHub.
+
+Copies of Vapor that are open offer the update within minutes. Without `-Publish` the script only makes the files, in `dist`. It needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) and, to publish, the `gh` command signed in to GitHub.
+
+Each release carries `latest.json`, which gives the version and the installer's size and SHA-256. Vapor only runs an installer that matches them.
+
+## Connect Steam
+
+1. Choose **Sign in with Steam**. You sign in on Steam's own page in your browser, and Vapor only learns your Steam ID.
+2. In **Settings**, choose **Get a key**, create a Steam Web API key and paste it in. Steam doesn't share friends lists or owned games without one.
+
+3. Open **Friends** and sign in once more, on Steam's page. This is for the chat. While it is open, friends can see you online.
+
+Your friends list must be visible in your Steam privacy settings.
+
+## Limits
+
+- **Invites:** Steam has no public way for other apps to send a game invite. **Invite** copies a join link, or a store link when you aren't in a lobby, and opens the chat with that friend so you can paste it.
+- **Join** appears only when a friend's game shares its lobby or server.
+- **Riot, Battle.net, Epic, EA, Minecraft and RSI** have no public friends or owned-games service, so Vapor shows only what is installed. It knows when you last played those games only if you started them from Vapor. Java Edition and Star Citizen are the exceptions, because they leave that date on your PC.
+- **EA:** Vapor finds games by the `installerdata.xml` that EA puts in each game's folder, and starts them through the EA app. EA games bought on Steam or Epic stay listed under that launcher.
+- **Minecraft: Java Edition** opens the Minecraft Launcher, where you press Play. The launcher has no way for other apps to start the game directly. Bedrock Edition, Dungeons and Legends start straight away when they are installed from the Microsoft Store.
+- **Star Citizen:** **Play** opens the RSI Launcher, where you choose Launch Game, because the launcher has no way for other apps to start the game. It also encrypts its list of games, so Vapor looks for the `StarCitizen` folder in the places the launcher's log names and in the usual ones on each drive. Test versions such as PTU are listed on their own.
+- **Messages:** Steam has no approved way for other apps to send chat, so the conversation is Steam's own page and keeps Steam's look. Vapor only tells it which friend to open. It doesn't read what you write or receive. Unread marks come from the page's title and need the page to be in English.
+- **Uninstalling:** Vapor never deletes a game itself. Epic can only uninstall from its own library, and Minecraft from Windows' list of apps, so Vapor opens those. Star Citizen is uninstalled in the RSI Launcher. Vapor opens Battle.net for games that Battle.net didn't register with Windows. It watches for 15 minutes for the game to go, and then updates the library.
+- **Downloads** shows Steam only, and can't pause, cancel or reorder. Steam reports its speed about once a minute, so Vapor estimates progress in between.
+- **Achievements and media** are for Steam games only. Steam keeps some of the achievement details on your PC, so a list can be incomplete.
+- **Covers:** Riot games, Star Citizen, and the Java and Bedrock editions of Minecraft, use one official picture each. Battle.net, Epic and EA games that aren't in the Steam store show their icon.
+- Store prices follow the country set in Windows.
+
+## Where things are
+
+Vapor keeps its files in `%LOCALAPPDATA%\Vapor`: `settings.json`, `steam-key.bin` (encrypted by Windows for your account) and `art` (saved covers) and `steam-chat` (the chat page's cookies and cache). **Sign out** clears the chat too.
+
+Covers and store details come from Steam, Riot covers from Riot, Minecraft covers from Microsoft, and Star Citizen covers from Roberts Space Industries. The typeface is [Inter](https://rsms.me/inter/), under the SIL Open Font License.
+
+| Path | What it holds |
+|---|---|
+| `app/state.blood` | Everything the app remembers, and how it changes |
+| `app/effects.blood`, `app/main.blood` | Files, network, launching and the window loop |
+| `app/scan_*.blood` | One scanner for each launcher |
+| `app/removal.blood` | How each launcher uninstalls a game |
+| `app/steam_web.blood`, `app/store.blood` | Steam sign-in, friends and store data |
+| `app/ui_*.blood` | The pages |
+| `app/update.blood`, `host/vapor_update.c` | Finding and downloading a newer Vapor |
+| `host/vapor_chat.c` | Steam's web chat, using Microsoft Edge WebView2 |
+| `host/webview2/` | Microsoft's WebView2 1.0.4402.50 header and loader, with their licence |
+| `host/vapor_host.c` | The Windows calls: HTTPS, sign-in listener, encryption, icons |

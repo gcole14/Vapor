@@ -1,0 +1,9 @@
+.blood/
+dist/
+*.exe
+*.pdb
+*.lib
+*.exp
+*.obj
+# Microsoft's WebView2 loader, which Vapor is linked with.
+!host/webview2/*.lib

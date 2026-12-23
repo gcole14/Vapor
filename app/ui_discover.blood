@@ -1,0 +1,236 @@
+/// Discover: the Steam store's popular games, search, and one game's store page.
+namespace vapor
+
+fn discover_page(s: State, mut v: ui.View<Msg>, full: f32) {
+    let w = full - SIDE * 2.0
+    if s.offer != 0 {
+        offer_view(s, mut v, full)
+        return
+    }
+    if !s.store_find.is_empty() || !s.results_for.is_empty() || s.open_shelf is .Some(_) {
+        v.col("body", ui.Box { gap: 26.0, pad: ui.Insets { left: SIDE, top: 34.0, right: SIDE, bottom: 0.0 } }) { mut v =>
+            if s.open_shelf is .Some(ix) && s.store_find.is_empty() { shelf_page(s, mut v, ix, w) } else { results_view(s, mut v, w) }
+        }
+        return
+    }
+    if s.shelves_load is .Failed { why } {
+        v.col("body", ui.Box { pad: ui.Insets.all(SIDE) }) { mut v => store_failed(mut v, why) }
+        return
+    }
+    slide_hero(s, mut v, full)
+    v.col("body", ui.Box { gap: 34.0, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+        for ix in 0..s.shelves.len() {
+            shelf_row(s, mut v, ix, s.shelves[ix].title, shelf_items(s, s.shelves[ix].ids, 6), w, .Some(.OpenShelf { ix }))
+            // What was kept for later sits below what is popular.
+            if ix == 0 && !s.saved.kept.is_empty() { shelf_row(s, mut v, 100, "Saved for later", shelf_items(s, s.saved.kept, 6), w, .None) }
+        }
+    }
+}
+
+/// Where the store's text field is, for giving it the keyboard.
+pub fn store_field(s: State) -> ui.Id {
+    let page = ui.Id.root().child("root").child("panes").child(Page.Discover.label())
+    let bar = if s.store_find.is_empty() { page.child("hero").child("search") } else { page.child("body").child("head") }
+    bar.child("find").child("field")
+}
+
+fn store_search(s: State, mut v: ui.View<Msg>, w: f32) {
+    search_box(mut v, "find", "Search the Steam store", s.store_find, w, 42.0, .Some(.StoreSearch { text: s.store_find.clone() })) { move t => .StoreFind { text: move t } }
+}
+
+fn slide_hero(s: State, mut v: ui.View<Msg>, full: f32) {
+    let h = std.num.max(std.num.min(full * 0.262, 450.0), 320.0)
+    let list = slides(s)
+    let at = if list.is_empty() { 0 } else { s.slide % list.len() }
+    let src = if list.is_empty() { "" } else { list[at].hero.clone() }
+    let dot_on = v.style(ui.Style { bg: .Some(tone(CYAN)), radius: 5.0 })
+    let dot_off = v.style(ui.Style { bg: .Some(tone(0x565A61)), radius: 5.0 })
+    hero(s, mut v, "hero", src, full, h) { mut v =>
+        v.row("search", ui.Box { w: .Fixed(full), justify: .End, pad: ui.Insets { left: SIDE, top: 24.0, right: SIDE, bottom: 0.0 } }) { mut v => store_search(s, mut v, 280.0) }
+        v.col("words", ui.Box { w: .Fixed(full * 0.62), h: .Fixed(h), justify: .Center, gap: 8.0, pad: ui.Insets { left: SIDE + 28.0, top: 0.0, right: 0.0, bottom: 34.0 } }) { mut v =>
+            if list.is_empty() {
+                words(mut v, "wait", "Loading the store…", 20.0, REGULAR, DIM)
+                return
+            }
+            let i = list[at]
+            let (name, _) = split_title(i.name)
+            let big = v.style(ui.Style { font: ui.Font.sized(big_type(full), DISPLAY), color: .Some(tone(TEXT)) })
+            words(mut v, "lead", "Featured", 19.0, REGULAR, TEXT)
+            v.text_box("name", name, .Fixed(std.num.min(full * 0.5, 720.0)), .Hug, big)
+            v.row("about", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                words(mut v, "tags", genres(s, i), 17.0, REGULAR, TEXT)
+                price_tag(mut v, i, 16.0)
+            }
+            v.spacer("gap", .Fill, .Fixed(8.0))
+            v.row("do", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                btn_h(mut v, "view", I_PLAY, "View game", .Primary, 48.0, .OpenOffer { id: i.id })
+                keep_button(s, mut v, i.id)
+            }
+            v.spacer("gap2", .Fill, .Fixed(10.0))
+            v.row("dots", ui.Box { gap: 14.0 }) { mut v =>
+                for n in 0..list.len() {
+                    v.row_ix(n, ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: if n == at { dot_on } else { dot_off } }) { mut v => v.on_click(.Slide { ix: n }) }
+                }
+            }
+        }
+    }
+}
+
+fn keep_button(s: State, mut v: ui.View<Msg>, id: u64) {
+    icon_btn(mut v, "keep", if s.saved.kept.contains(id) { I_HEARTED } else { I_HEART }, "Save for later", .Plain, 48.0, .KeepOffer { id })
+}
+
+fn price_tag(mut v: ui.View<Msg>, i: Item, pt: f32) {
+    let now = price_text(i)
+    if now.is_empty() { return }
+    v.row("price", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        if i.percent_off > 0 {
+            let st = v.style(ui.Style { bg: .Some(tone(CYAN)), radius: 5.0, pad: ui.Insets.xy(6.0, 2.0) })
+            v.row("off", ui.Box { w: .Hug, style: st }) { mut v => words(mut v, "t", "-${i.percent_off}%", pt - 2.0, SEMI, 0x05080A) }
+        }
+        words(mut v, "now", now, pt, REGULAR, DIM)
+    }
+}
+
+/// A title and one row of games.
+fn shelf_row(s: State, mut v: ui.View<Msg>, key: u64, name: str, items: Vec<Item>, w: f32, all: Option<Msg>) {
+    let cols: u64 = if w >= 1240.0 { 5 } else if w >= 900.0 { 4 } else { 3 }
+    v.col_ix(key, ui.Box { gap: 18.0 }) { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            title(mut v, "t", name)
+            v.space()
+            if all is .Some(msg) { more_link(mut v, "all", "View all", msg) }
+        }
+        if items.is_empty() {
+            words(mut v, "wait", "Loading…", 15.0, REGULAR, DIM)
+            return
+        }
+        item_rows(s, mut v, items, std.num.min(items.len(), cols), cols, w)
+    }
+}
+
+fn item_rows(s: State, mut v: ui.View<Msg>, items: Vec<Item>, count: u64, cols: u64, w: f32) {
+    let gap: f32 = 14.0
+    let cw = (w - gap * (cols - 1).to_f32()) / cols.to_f32()
+    let h = cw * 0.62
+    v.col("items", ui.Box { gap: 24.0 }) { mut v =>
+        for r in 0..(count + cols - 1) / cols {
+            v.row_ix(r, ui.Box { gap }) { mut v =>
+                for c in 0..cols {
+                    let at = r * cols + c
+                    if at >= count { continue }
+                    let i = items[at]
+                    let st = v.style(ui.Style { hover_opacity: .Some(0.85) })
+                    v.col_ix(c, ui.Box { w: .Fixed(cw), gap: 6.0, style: st }) { mut v =>
+                        v.on_click(.OpenOffer { id: i.id })
+                        item_art(s, mut v, "art", i, cw, h, 11.0)
+                        v.spacer("gap", .Fill, .Fixed(2.0))
+                        line(mut v, "name", i.name, cw - 8.0, 17.0, SEMI, TEXT)
+                        price_tag(mut v, i, 15.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn shelf_page(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
+    if ix >= s.shelves.len() { return }
+    back_link(mut v, "Back to Discover")
+    title(mut v, "t", s.shelves[ix].title)
+    let items = shelf_items(s, s.shelves[ix].ids, SHELF_SIZE)
+    item_rows(s, mut v, items, items.len(), if w >= 1240.0 { 5 } else if w >= 900.0 { 4 } else { 3 }, w)
+}
+
+fn back_link(mut v: ui.View<Msg>, label: str) {
+    let st = v.style(ui.Style { hover_opacity: .Some(0.7) })
+    v.row("back", ui.Box { w: .Hug, gap: 12.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Back)
+        sym(mut v, "i", I_BACK, 17.0, TEXT)
+        words(mut v, "t", label, 16.0, REGULAR, TEXT)
+    }
+}
+
+fn store_failed(mut v: ui.View<Msg>, why: str) {
+    empty_state(mut v, "failed", why, "Check your connection, then try again.")
+    v.row("again", ui.Box {}) { mut v => btn(mut v, "b", I_REFRESH, "Try again", .Plain, .ReloadStore) }
+}
+
+fn results_view(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.row("head", ui.Box { gap: 20.0, align: .Center }) { mut v =>
+        store_search(s, mut v, std.num.min(w * 0.5, 460.0))
+        btn(mut v, "clear", I_CLOSE, "Clear", .Quiet, .StoreFind { text: "" })
+    }
+    match s.results_load.clone() {
+        .Idle => {}
+        .Busy => words(mut v, "wait", "Searching…", 16.0, REGULAR, DIM)
+        .Failed { why } => store_failed(mut v, why)
+        .Ready => {
+            if s.results.is_empty() {
+                empty_state(mut v, "none", "No games match “${s.results_for}”", "Check the spelling or try a shorter name.")
+                return
+            }
+            let items: Vec<Item> = []
+            for id in s.results { if s.item(id) is .Some(i) { items.push(i.clone()) } }
+            if items.is_empty() {
+                words(mut v, "wait", "Searching…", 16.0, REGULAR, DIM)
+                return
+            }
+            item_rows(s, mut v, items, items.len(), if w >= 1240.0 { 5 } else if w >= 900.0 { 4 } else { 3 }, w)
+        }
+    }
+}
+
+fn offer_view(s: State, mut v: ui.View<Msg>, full: f32) {
+    let w = full - (SIDE + 28.0) * 2.0
+    let .Some(i) = s.item(s.offer) else {
+        v.col("body", ui.Box { gap: 20.0, pad: ui.Insets.all(SIDE) }) { mut v =>
+            back_link(mut v, "Back to Discover")
+            if s.items_due || s.jobs_ask(s.offer) {
+                words(mut v, "wait", "Loading…", 16.0, REGULAR, DIM)
+                return
+            }
+            empty_state(mut v, "failed", "Steam has no store page for this in your region", "You can still look it up in Steam.")
+            v.row("do", ui.Box {}) { mut v => btn(mut v, "steam", I_LINK, "Open in Steam", .Plain, .OpenInSteam { id: s.offer }) }
+        }
+        return
+    }
+    let h = std.num.max(std.num.min(full * 0.27, 460.0), 350.0)
+    let (name, edition) = split_title(i.name)
+    hero(s, mut v, "hero", i.hero, full, h) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(full), h: .Fixed(h), pad: ui.Insets { left: SIDE + 28.0, top: 30.0, right: SIDE, bottom: 0.0 } }) { mut v =>
+            back_link(mut v, "Back to Discover")
+            v.spacer("g1", .Fill, .Fixed(22.0))
+            line(mut v, "name", name, full * 0.75, big_type(full), DISPLAY, TEXT)
+            if !edition.is_empty() { words(mut v, "edition", spaced(edition), 14.0, SEMI, TEXT) }
+            v.spacer("g2", .Fill, .Fixed(12.0))
+            words(mut v, "tags", genres(s, i), 17.0, REGULAR, TEXT)
+            v.spacer("g3", .Fill, .Fixed(12.0))
+            v.row("cost", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                price_tag(mut v, i, 19.0)
+                if i.percent_off > 0 { words(mut v, "was", "Usually ${i.was}", 15.0, REGULAR, FAINT) }
+            }
+            v.spacer("g4", .Fill, .Fixed(20.0))
+            v.row("do", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                if find_game(s, "steam:${i.id}") is .Some(n) {
+                    btn_h(mut v, "have", I_LIBRARY, "In your library", .Primary, 48.0, .OpenGame { key: s.games[n].key.clone() })
+                    btn_h(mut v, "steam", I_LINK, "Open in Steam", .Plain, 48.0, .OpenInSteam { id: i.id })
+                } else {
+                    btn_h(mut v, "steam", I_LINK, if i.free { "Get it in Steam" } else if i.coming { "Wishlist in Steam" } else { "Buy in Steam" }, .Primary, 48.0, .OpenInSteam { id: i.id })
+                }
+                keep_button(s, mut v, i.id)
+            }
+        }
+    }
+    v.col("body", ui.Box { gap: 30.0, pad: ui.Insets { left: SIDE + 28.0, top: 22.0, right: SIDE + 28.0, bottom: 0.0 } }) { mut v =>
+        if !i.about.is_empty() { v.col("about", ui.Box { max_w: 860.0 }) { mut v => prose(mut v, "t", i.about, 17.0, 0xD5D9DE) } }
+        v.row("facts", ui.Box { gap: 48.0 }) { mut v =>
+            if !i.maker.is_empty() { fact(mut v, "maker", "Developer", i.maker) }
+            if i.released > 0 { fact(mut v, "date", if i.released > s.now { "Coming" } else { "Released" }, date_text(i.released)) }
+        }
+        if !i.shots.is_empty() {
+            title(mut v, "t", "Screenshots")
+            shot_grid(s, mut v, i.shots, std.num.min(i.shots.len(), 6), 3, w)
+        }
+    }
+}

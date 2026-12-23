@@ -1,0 +1,152 @@
+/// Finds installed Steam games from the client's own files.
+namespace vapor
+
+/// Shared runtimes and tools that Steam lists beside games.
+priv fn steam_is_tool(id: str, name: str) -> bool {
+    id == "228980" || name.starts_with("Proton ") || name.starts_with("Steam Linux Runtime")
+}
+
+priv fn steam_file(root: str, id: str, names: [str]) -> str needs { std.sys.Fs } {
+    let base = "$root/appcache/librarycache/$id"
+    for n in names {
+        if std.sys.Fs.exists("$base/$n") ?? false { return "$base/$n" }
+    }
+    // Newer artwork sits one level down, in a folder named by its hash.
+    let entries = std.sys.Fs.list(base) ?? []
+    for n in names {
+        for e in entries {
+            if e.kind is .Dir && (std.sys.Fs.exists("$base/${e.name}/$n") ?? false) { return "$base/${e.name}/$n" }
+        }
+    }
+    ""
+}
+
+/// The cover the Steam client already downloaded, or "". The store has the rest.
+pub fn steam_cover(root: str, id: str) -> str needs { std.sys.Fs } {
+    let names: [str; 2] = ["library_600x900.jpg", "library_capsule.jpg"]
+    if root.is_empty() { "" } else { steam_file(root, id, names) }
+}
+
+pub fn steam_hero(root: str, id: str) -> str needs { std.sys.Fs } {
+    let names: [str; 1] = ["library_hero.jpg"]
+    if root.is_empty() { "" } else { steam_file(root, id, names) }
+}
+
+pub fn steam_game(id: str, name: str) -> Game {
+    Game { key: "steam:$id", source: .Steam, id: id.clone(), name: name.clone(), launch: .Uri("steam://rungameid/$id") }
+}
+
+priv fn number(kv: Vec<KvEntry>, path: str) -> u64 { std.num.parse_u64(kv_get(kv, path)) ?? 0 }
+
+/// Whichever account signed in to Steam here last.
+pub fn steam_profile(root: str) -> Profile needs { std.sys.Fs } {
+    let out = Profile {}
+    if root.is_empty() { return out }
+    let best: u64 = 0
+    let kv = kv_parse(std.sys.Fs.read_text("$root/config/loginusers.vdf") ?? "")
+    for e in kv {
+        if !e.path.starts_with("users/") || !e.path.ends_with("/personaname") { continue }
+        let id = e.path[6..e.path.len() - 12].clone()
+        if !is_steam_id(id) { continue }
+        // The most recent flag wins, then the automatic sign-in, then the latest time.
+        let rank = number(kv, "users/$id/timestamp") + number(kv, "users/$id/autologin") * 10_000_000_000 + number(kv, "users/$id/mostrecent") * 100_000_000_000 + 1
+        if rank > best {
+            best = rank
+            out = Profile { id: id.clone(), name: e.value.clone() }
+        }
+    }
+    let face = "$root/config/avatarcache/${out.id}.png"
+    if !out.id.is_empty() && (std.sys.Fs.exists(face) ?? false) { out.avatar = move face }
+    out
+}
+
+/// This account's folder of settings and screenshots, or "".
+pub fn steam_userdata(root: str, id: str) -> str {
+    let n = std.num.parse_u64(id) ?? 0
+    if root.is_empty() || n <= 76561197960265728 { return "" }
+    "$root/userdata/${n - 76561197960265728}"
+}
+
+/// Adds the time played, the last session and the cloud state, which Steam keeps for each account.
+pub fn steam_played(mut games: Vec<Game>, userdata: str) needs { std.sys.Fs } {
+    if userdata.is_empty() { return }
+    let at = std.Map.new<str, u64>()
+    for i in 0..games.len() { if games[i].source == .Steam { at.insert(games[i].id.clone(), i) } }
+    let base = "userlocalconfigstore/software/valve/steam/apps/"
+    for e in kv_parse(std.sys.Fs.read_text("$userdata/config/localconfig.vdf") ?? "") {
+        if !e.path.starts_with(base) { continue }
+        let rest = e.path[base.len()..]
+        let cut = rest.find("/") ?? continue
+        let .Some(i) = at.lookup_str(rest[..cut]) else { continue }
+        let what = rest[cut + 1..]
+        if what == "playtime" { games[i].minutes = std.num.parse_u64(e.value) ?? 0 }
+        else if what == "lastplayed" { games[i].played_at = std.num.max(games[i].played_at, std.num.parse_u64(e.value) ?? 0) }
+        else if what == "cloud/last_sync_state" { games[i].synced = e.value == "synchronized" }
+    }
+}
+
+/// One game's record in a Steam library folder.
+pub struct Manifest {
+    pub id: str
+    pub name: str
+    pub dir: str
+    pub flags: u64
+    pub bytes: u64
+    pub played_at: u64
+    pub updated_at: u64
+    /// This update's size, and how much of it had arrived when Steam last saved the file.
+    pub total: u64
+    pub done: u64
+}
+
+/// `root` is Steam's own folder. Its library list names every other drive.
+pub fn steam_manifests(root: str) -> Vec<Manifest> needs { std.sys.Fs } {
+    let out: Vec<Manifest> = []
+    if root.is_empty() { return out }
+    let libraries: Vec<str> = []
+    for e in kv_parse(std.sys.Fs.read_text("$root/steamapps/libraryfolders.vdf") ?? "") {
+        if e.path.starts_with("libraryfolders/") && e.path.ends_with("/path") {
+            libraries.push(e.value.replace("\\", "/"))
+        }
+    }
+    if libraries.is_empty() { libraries.push(root.clone()) }
+    for lib in libraries {
+        let entries = std.sys.Fs.list("$lib/steamapps") ?? []
+        for e in entries {
+            if !e.name.starts_with("appmanifest_") || !e.name.ends_with(".acf") { continue }
+            let kv = kv_parse(std.sys.Fs.read_text("$lib/steamapps/${e.name}") ?? "")
+            let id = kv_get(kv, "appstate/appid")
+            let name = kv_get(kv, "appstate/name")
+            if id.is_empty() || name.is_empty() || steam_is_tool(id, name) { continue }
+            out.push(Manifest {
+                id: move id
+                name: move name
+                dir: "$lib/steamapps/common/${kv_get(kv, "appstate/installdir")}"
+                flags: number(kv, "appstate/stateflags")
+                bytes: number(kv, "appstate/sizeondisk")
+                played_at: number(kv, "appstate/lastplayed")
+                updated_at: number(kv, "appstate/lastupdated")
+                total: number(kv, "appstate/bytestodownload")
+                done: number(kv, "appstate/bytesdownloaded")
+            })
+        }
+    }
+    out
+}
+
+pub fn steam_scan(root: str) -> Vec<Game> needs { std.sys.Fs } {
+    let games: Vec<Game> = []
+    for m in steam_manifests(root) {
+        let g = steam_game(m.id, m.name)
+        g.installed = m.flags & 4 != 0
+        g.dir = m.dir.clone()
+        g.bytes = m.bytes
+        g.played_at = m.played_at
+        g.updated_at = m.updated_at
+        g.cover = steam_cover(root, m.id)
+        g.hero = steam_hero(root, m.id)
+        if !g.installed { g.launch = .Uri("steam://install/${m.id}") }
+        games.push(move g)
+    }
+    games
+}

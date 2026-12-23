@@ -1,0 +1,98 @@
+/// Finds Minecraft: the Java Edition that the Minecraft Launcher keeps, and the games that
+/// come from the Microsoft Store.
+namespace vapor
+
+/// An app from the Microsoft Store. Both are empty when it isn't installed.
+pub struct StoreApp {
+    /// What Windows starts it by, such as `Microsoft.MinecraftUWP_8wekyb3d8bbwe!App`.
+    pub id: str = ""
+    pub dir: str = ""
+}
+
+pub const MINECRAFT_LAUNCHER: str = "Microsoft.4297127D64EC6_8wekyb3d8bbwe"
+/// Package, id and name.
+pub const MINECRAFT_STORE: [(str, str, str); 3] = [
+    ("Microsoft.MinecraftUWP_8wekyb3d8bbwe", "bedrock", "Minecraft: Bedrock Edition"),
+    ("Microsoft.Lovika_8wekyb3d8bbwe", "dungeons", "Minecraft Dungeons"),
+    ("Microsoft.BadgerWin10_8wekyb3d8bbwe", "legends", "Minecraft Legends"),
+]
+
+priv const MS_ART: str = "https://store-images.s-microsoft.com/image/apps."
+
+/// The cover, the wide picture and the backdrop, from Microsoft's store. Dungeons and Legends are
+/// on Steam, so their artwork comes from there like any other game's.
+priv fn minecraft_art(id: str) -> (str, str, str) {
+    if id == "java" {
+        return (
+            "${MS_ART}808.14492077886571533.be42f4bd-887b-4430-8ed0-622341b4d2b0.c8274c53-105e-478b-9f4b-41b8088210a3?w=600&h=900&format=jpg",
+            "${MS_ART}12171.14492077886571533.da32bb0b-aeec-4028-a235-8a96c1292b6b.7c93ce73-8b7b-47f0-bfda-c7616b9f204f?w=616&h=347&format=jpg",
+            "${MS_ART}58378.14492077886571533.338a563a-86e7-47b1-b9dc-41cf411f5dcd.dc840f22-6e8f-4a59-b7bc-57958a0740fd?w=1920&format=jpg",
+        )
+    }
+    if id == "bedrock" {
+        return (
+            "${MS_ART}17382.13510798885735219.9735d495-578c-4a4c-b892-3eb3a780b3a0.d3792486-cf98-40c0-a2c1-d6443f0e2b70?w=600&h=900&format=jpg",
+            "${MS_ART}415.13510798885735219.53a3b855-fde7-4304-925c-9db1cd1c34a8.b07e27c9-cdb1-4433-982b-7df0888f871c?w=616&h=347&format=jpg",
+            "${MS_ART}608.13510798885735219.cf55aeca-e690-41e0-a88b-41b0e517a3be.c94e1bfa-1b68-4cf5-9954-f967168480b4?w=1920&format=jpg",
+        )
+    }
+    ("", "", "")
+}
+
+priv fn minecraft(id: str, name: str, dir: str, launch: Launch, icon: str) -> Game {
+    let (cover, wide, hero) = minecraft_art(id)
+    Game {
+        key: "minecraft:$id"
+        source: .Minecraft
+        id: id.clone()
+        name: name.clone()
+        dir: dir.clone()
+        launch: launch.clone()
+        icon: icon.clone()
+        cover: move cover
+        wide: move wide
+        hero: move hero
+    }
+}
+
+/// When any of the launcher's installations was last played, in Unix seconds.
+pub fn java_played(json: [u8]) -> u64 fails { std.json.Bad } {
+    let last: u64 = 0
+    let c = std.json.Cursor.new(json)
+    let .Some(profiles) = c.opt_field("profiles")? else { return 0 }
+    while profiles.next_field()? is .Some(p) {
+        let at = p.value.str_or("lastUsed", "")?
+        if at.len() >= 19 { last = std.num.max(last, log_time("[${at[..19]}]")) }
+    }
+    last
+}
+
+/// Java Edition, when the launcher has fetched a version of it. `dir` is the `.minecraft` folder.
+pub fn minecraft_java(dir: str, launch: Launch, icon: str) -> Option<Game> needs { std.sys.Fs } {
+    if folders_in("$dir/versions").is_empty() { return .None }
+    let g = minecraft("java", "Minecraft: Java Edition", dir, launch, icon)
+    for file in ["launcher_profiles.json", "launcher_profiles_microsoft_store.json"] {
+        let bytes = std.sys.Fs.read("$dir/$file") ?? []
+        if !bytes.is_empty() { g.played_at = std.num.max(g.played_at, java_played(bytes) ?? 0) }
+    }
+    .Some(move g)
+}
+
+pub fn minecraft_scan(home: str, classic: str) -> Vec<Game> needs { std.sys.Fs, HostSys } {
+    let games: Vec<Game> = []
+    let app = store_app(MINECRAFT_LAUNCHER)
+    let launch = Launch.App { id: app.id.clone() }
+    let icon = "${app.dir}/SmallLogo.scale-400.png"
+    if app.id.is_empty() {
+        // The launcher from minecraft.net.
+        let exe = "$classic/MinecraftLauncher.exe"
+        launch = if std.sys.Fs.exists(exe) ?? false { .Exe { path: exe.clone(), args: "" } } else { .Nothing }
+        icon = move exe
+    }
+    if launch != .Nothing { if minecraft_java(home, launch, icon) is .Some(g) { games.push(g.clone()) } }
+    for (family, id, name) in MINECRAFT_STORE {
+        let found = store_app(family)
+        if !found.id.is_empty() { games.push(minecraft(id, name, found.dir, .App { id: found.id.clone() }, "")) }
+    }
+    games
+}

@@ -1,0 +1,20 @@
+Package {
+    name: "vapor"
+    version: "0.6.0"
+    entry: "vapor.main"
+    toolchain: "0.0.19"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["vapor_*"]
+        windows: Link {
+            c_sources: ["host/vapor_host.c", "host/vapor_chat.c", "host/vapor_update.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-Wall", "-Wextra", "-DCOBJMACROS"]
+            libs: ["winhttp", "bcrypt", "ws2_32", "crypt32", "shell32", "advapi32", "user32", "gdi32", "dwmapi", "uxtheme", "ole32", "version", "WebView2LoaderStatic"]
+            lib_dirs: ["host/webview2"]
+        }
+    }
+}

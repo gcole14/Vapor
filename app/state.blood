@@ -1,0 +1,1440 @@
+/// Everything Vapor remembers while it runs, and how messages and replies change it.
+///
+/// Nothing here touches the outside world. `update` and `finish` queue `Act` values, and the
+/// main loop carries them out.
+namespace vapor
+
+@derive(Copy, Eq, Show)
+pub enum Page { Home, Library, Discover, Downloads, Friends, Settings }
+
+pub const PAGES: [Page; 5] = [Page.Home, Page.Library, Page.Discover, Page.Downloads, Page.Friends]
+
+pub fn Page.label(p: Page) -> str {
+    match p {
+        .Home => "Home"
+        .Library => "Library"
+        .Discover => "Discover"
+        .Downloads => "Downloads"
+        .Friends => "Friends"
+        .Settings => "Settings"
+    }
+}
+
+/// A list or menu that is open. Only one is at a time.
+@derive(Copy, Eq, Show)
+pub enum Menu { Closed, Account, Source, Collections, Sort, Filter, More, Language, Startup, Friend, Disks }
+
+/// A drive in this PC.
+pub struct Disk {
+    /// Such as "C:".
+    pub letter: str
+    /// Its own name, which can be empty.
+    pub name: str
+    pub free: u64
+    pub total: u64
+}
+
+/// Under a tenth of the drive is left.
+pub fn Disk.low(d: Disk) -> bool { d.free < d.total / 10 }
+
+/// How the chat page ends its title for an unread message.
+priv const SAYS: str = " says..."
+
+/// Which conversations the Messages page lists.
+@derive(Copy, Eq, Show)
+pub enum People { All, Unread, Groups }
+
+pub const PEOPLE: [People; 3] = [People.All, People.Unread, People.Groups]
+
+pub fn People.label(p: People) -> str {
+    match p {
+        .All => "All"
+        .Unread => "Unread"
+        .Groups => "Groups"
+    }
+}
+
+/// How far Steam's web chat has come. `host/vapor_chat.c` numbers them the same way.
+@derive(Copy, Eq, Show)
+pub enum Chat { Off, Loading, SignIn, Ready, NoRuntime, Failed }
+
+@derive(Copy, Eq, Show)
+pub enum Sort { Recent, Name, Played, Size }
+
+pub const SORTS: [Sort; 4] = [Sort.Recent, Sort.Name, Sort.Played, Sort.Size]
+
+pub fn Sort.label(by: Sort) -> str {
+    match by {
+        .Recent => "Recent"
+        .Name => "Name"
+        .Played => "Most played"
+        .Size => "Size"
+    }
+}
+
+/// The parts of a game's page.
+@derive(Copy, Eq, Show)
+pub enum Tab { Overview, Achievements, Media, Manage }
+
+pub const TABS: [Tab; 4] = [Tab.Overview, Tab.Achievements, Tab.Media, Tab.Manage]
+
+pub fn Tab.label(t: Tab) -> str {
+    match t {
+        .Overview => "Overview"
+        .Achievements => "Achievements"
+        .Media => "Media"
+        .Manage => "Manage"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Section { General, Appearance, Library, Downloads, Notifications, Privacy, About }
+
+pub const SECTIONS: [Section; 7] = [Section.General, Section.Appearance, Section.Library, Section.Downloads, Section.Notifications, Section.Privacy, Section.About]
+
+pub fn Section.label(x: Section) -> str {
+    match x {
+        .General => "General"
+        .Appearance => "Appearance"
+        .Library => "Library"
+        .Downloads => "Downloads"
+        .Notifications => "Notifications"
+        .Privacy => "Privacy"
+        .About => "About"
+    }
+}
+
+@derive(Eq, Show)
+pub enum Load {
+    Idle
+    Busy
+    Ready
+    Failed { why: str }
+}
+
+pub enum Msg {
+    Tick
+    Go { page: Page }
+    Back
+    Menu { which: Menu }
+    CloseMenu
+    CloseWindow
+    // The launcher that Ctrl K opens.
+    Palette
+    PaletteFind { text: str }
+    PaletteMove { down: bool }
+    PaletteGo { ix: u64 }
+    // Library
+    Filter { source: Option<Source> }
+    ShowCollection { name: str }
+    SortBy { by: Sort }
+    Listed { on: bool }
+    Find { text: str }
+    InstalledOnly
+    More
+    OpenGame { key: str }
+    OpenTab { tab: Tab }
+    Zoom { src: str }
+    Play { key: str }
+    Favourite { key: str }
+    CollectionDraft { text: str }
+    NewCollection { key: str }
+    InCollection { name: str, key: str }
+    DropCollection { name: str }
+    Folder { key: str }
+    /// Asks before uninstalling a game, and then does it.
+    Remove { key: str }
+    RemoveNow
+    /// Hands a game to Steam: `validate` or `install`.
+    AskSteam { what: str, id: str }
+    Rescan
+    // Account
+    SignIn
+    CancelSignIn
+    SignOut
+    KeyDraft { text: str }
+    SaveKey
+    ForgetKey
+    OpenKeyPage
+    // Friends
+    RefreshFriends
+    PickFriend { id: str }
+    FriendFind { text: str }
+    ShowPeople { which: People }
+    ReloadChat
+    LeaveChat
+    ChatInSteam { id: str }
+    Profile { id: str }
+    OpenPage { url: str }
+    Join { id: str }
+    Invite { id: str }
+    Chat { id: str }
+    AddFriend
+    // Store
+    StoreFind { text: str }
+    StoreSearch { text: str }
+    Slide { ix: u64 }
+    OpenShelf { ix: u64 }
+    OpenOffer { id: u64 }
+    OpenInSteam { id: u64 }
+    KeepOffer { id: u64 }
+    ReloadStore
+    // Downloads and settings
+    SteamPage { path: str }
+    OpenSection { section: Section }
+    StartWith { page: Page }
+    Autostart
+    Tray
+    Covers { size: u64 }
+    NoticeFriends
+    NoticeDownloads
+    ClearArt
+    // Vapor itself
+    CheckUpdate
+    Update
+}
+
+/// Something for the main loop to do.
+@derive(Eq, Show)
+pub enum Act {
+    Open { uri: str }
+    Run { path: str, args: str }
+    StartApp { id: str }
+    Folder { dir: str }
+    Copy { text: str }
+    Fetch { id: u64, url: str, body: str }
+    Listen
+    StopListening
+    Save
+    SaveKey
+    Scan
+    /// Reads achievements and screenshots for the open game.
+    Look
+    Autostart { on: bool }
+    ClearArt
+    /// Opens Steam's web chat, or loads it again.
+    StartChat
+    ChatWith { id: str }
+    /// Signs out of the web chat.
+    ForgetChat
+    /// Shown in the window, or as a Windows notification when it is hidden.
+    Notify { text: str }
+    /// Downloads a newer Vapor.
+    GetUpdate { release: Release }
+}
+
+/// Why a request was made, so its reply can be filed.
+@derive(Eq, Show)
+pub enum Job {
+    Art { src: str, kind: ArtKind }
+    FriendIds
+    People
+    Owned
+    Verify { id: str }
+    List { ix: u64 }
+    Search { term: str }
+    /// Looks in the Steam store for a game from another launcher.
+    Twin { key: str, name: str }
+    Items { ids: Vec<u64> }
+    Tags
+    /// Looks for a newer Vapor. `told` says so when there is none.
+    Newest { told: bool }
+}
+
+@derive(Eq, Show)
+pub enum Auth {
+    Off
+    Waiting { port: u32, nonce: str }
+    Checking
+}
+
+/// When Vapor last started a game whose launcher doesn't say.
+@derive(std.Json)
+pub struct Started {
+    pub key: str
+    pub at: u64
+}
+
+@derive(std.Json)
+pub struct Collection {
+    pub name: str
+    pub keys: Vec<str> = []
+}
+
+/// The settings file.
+@derive(std.Json)
+pub struct Saved {
+    pub steam_id: str = ""
+    pub name: str = ""
+    pub started: Vec<Started> = []
+    pub favourites: Vec<str> = []
+    pub collections: Vec<Collection> = []
+    /// Store games kept for later, by app id.
+    pub kept: Vec<u64> = []
+    /// The label of the page to open first.
+    pub start: str = "Home"
+    pub tray: bool = false
+    pub installed_only: bool = false
+    pub listed: bool = false
+    /// Cover size: 0 small, 1 medium, 2 large.
+    pub covers: u64 = 1
+    pub notice_friends: bool = true
+    pub notice_downloads: bool = true
+}
+
+pub struct State {
+    pub page: Page = .Home
+    /// Unix seconds, set by the main loop.
+    pub now: u64 = 0
+    /// Seconds to add to `now` for the time on the wall.
+    pub zone: i64 = 0
+    pub acts: Vec<Act> = []
+    pub jobs: std.Map<u64, Job>
+    pub next_job: u64 = 1
+    pub menu: Menu = .Closed
+    pub hidden: bool = false
+    pub quit: bool = false
+
+    pub palette: bool = false
+    pub palette_find: str = ""
+    pub palette_at: u64 = 0
+    /// The search field needs the keyboard on the next frame.
+    pub palette_focus: bool = false
+
+    pub steam_root: str = ""
+    pub profile: Profile = Profile {}
+    /// This PC's country, for store prices.
+    pub country: str = "US"
+    pub local: Vec<Game> = []
+    pub owned: Vec<Game> = []
+    /// `local` and `owned` merged and sorted by name.
+    pub games: Vec<Game> = []
+    pub filter: Option<Source> = .None
+    pub collection: str = ""
+    pub sort: Sort = .Recent
+    pub find: str = ""
+    pub shown: u64 = PAGE_SIZE
+    pub open_game: str = ""
+    pub tab: Tab = .Overview
+    pub detail: Detail = Detail {}
+    /// The picture shown over everything, or "".
+    pub zoom: str = ""
+    pub collection_draft: str = ""
+    /// The game that Vapor is asking about uninstalling, or "".
+    pub asking: str = ""
+    pub leaving: Vec<Leaving> = []
+    pub leaving_at: u64 = 0
+
+    pub downloads: Vec<Download> = []
+    pub speeds: Vec<u64> = []
+    /// Where the running download was at `feed_at`, so that it can move between readings.
+    pub feed_done: u64 = 0
+    pub feed_at: u64 = 0
+    pub looked_at: u64 = 0
+
+    pub saved: Saved = Saved {}
+    pub autostart: bool = false
+    pub section: Section = .General
+    pub key: str = ""
+    pub key_draft: str = ""
+    pub auth: Auth = .Off
+    pub me: Option<Friend> = .None
+    pub friends: Vec<Friend> = []
+    pub friends_load: Load = .Idle
+    pub friends_busy: bool = false
+    pub friends_at: u64 = 0
+    pub people_left: u64 = 0
+    pub people_next: Vec<Friend> = []
+    pub picked: str = ""
+    pub friend_find: str = ""
+    /// Drives in this PC, and when to look at them again.
+    pub disks: Vec<Disk> = []
+    pub disks_at: u64 = 0
+    pub people: People = .All
+    pub chat: Chat = .Off
+    /// Friends with messages to read, by SteamID.
+    pub unread: Vec<str> = []
+    /// The same, as far as this round of page titles has named them.
+    pub unread_next: Vec<str> = []
+    pub unread_at: u64 = 0
+
+    /// Everything the store has said, by app id, and the ids already asked about.
+    pub items: std.Map<u64, Item>
+    pub asked: std.Map<u64, bool>
+    pub items_due: bool = false
+    /// The Steam store's entry for games from other launchers, by key. 0 means it has none.
+    pub twins: std.Map<str, u64>
+    pub items_again: u64 = 0
+    pub tags: std.Map<u64, str>
+    pub shelves: Vec<Shelf> = []
+    pub shelves_left: u64 = 0
+    pub shelves_load: Load = .Idle
+    pub open_shelf: Option<u64> = .None
+    pub slide: u64 = 0
+    pub slide_at: u64 = 0
+    pub store_find: str = ""
+    /// Searching changes the page, and the new page's field needs the keyboard.
+    pub store_focus: bool = false
+    pub results: Vec<u64> = []
+    pub results_for: str = ""
+    pub results_load: Load = .Idle
+    pub offer: u64 = 0
+
+    pub art: std.Map<str, Art>
+    pub raw: Vec<RawArt> = []
+
+    /// A newer Vapor, and when to look again. 0 until Vapor has started.
+    pub update: Option<Release> = .None
+    pub update_at: u64 = 0
+    pub updating: Updating = .No
+
+    pub note: str = ""
+    pub note_until: u64 = 0
+}
+
+/// How long to watch for a game to be uninstalled, and how often to look, in seconds.
+priv const LEAVING_FOR: u64 = 900
+priv const LEAVING_EVERY: u64 = 5
+/// Covers added to the library page at a time. The renderer holds at most 256 images.
+pub const PAGE_SIZE: u64 = 60
+priv const MAX_SHOWN: u64 = 180
+priv const FRIENDS_EVERY: u64 = 30
+priv const NOTE_SECONDS: u64 = 6
+priv const SLIDE_SECONDS: u64 = 9
+pub const SLIDES: u64 = 5
+/// The collection every library has. It is kept apart from the ones people make.
+pub const FAVOURITES: str = "Favourites"
+
+pub fn State.new() -> State {
+    State {
+        jobs: std.Map.new<u64, Job>(), art: std.Map.new<str, Art>()
+        items: std.Map.new<u64, Item>(), asked: std.Map.new<u64, bool>(), tags: std.Map.new<u64, str>(), twins: std.Map.new<str, u64>()
+    }
+}
+
+pub fn State.signed_in(s: State) -> bool { is_steam_id(s.saved.steam_id) }
+
+pub fn State.has_key(s: State) -> bool { is_api_key(s.key) }
+
+/// True while something may finish soon, so the main loop should look often.
+pub fn State.busy(s: State) -> bool { !s.jobs.is_empty() || !s.raw.is_empty() || s.auth != .Off || s.updating != .No || s.chat == .Loading && s.page == .Friends || s.items_due && s.now >= s.items_again }
+
+/// The time on the wall, as seconds.
+pub fn State.wall(s: State, at: u64) -> u64 { if at == 0 { 0 } else { (std.num.max(at.to_i64() + s.zone, 1)).to_u64() } }
+
+/// When a game was last played, such as "yesterday".
+pub fn State.when(s: State, at: u64) -> str { ago(s.wall(s.now), s.wall(at)) }
+
+/// What to call the person using Vapor, or "" when nobody has used Steam here.
+pub fn State.who(s: State) -> str {
+    if s.me is .Some(me) { return me.name.clone() }
+    if !s.saved.name.is_empty() { return s.saved.name.clone() }
+    s.profile.name.clone()
+}
+
+/// Their picture, or "".
+pub fn State.face(s: State) -> str {
+    if s.me is .Some(me) { return me.avatar.clone() }
+    if s.signed_in() && s.saved.steam_id != s.profile.id { "" } else { s.profile.avatar.clone() }
+}
+
+pub fn say(mut s: State, move note: str) {
+    s.note = move note
+    s.note_until = s.now + NOTE_SECONDS
+}
+
+pub fn fetch(mut s: State, move job: Job, move url: str, move body: str) {
+    let id = s.next_job
+    s.next_job += 1
+    s.jobs.insert(id, move job)
+    s.acts.push(.Fetch { id, url: move url, body: move body })
+}
+
+// ----------------------------------------------------------------------------------- library
+
+/// Merges what is on disk with what the account owns.
+pub fn rebuild(mut s: State) {
+    let games: Vec<Game> = s.local.clone()
+    let at = std.Map.new<str, u64>()
+    for i in 0..games.len() { at.insert(games[i].key.clone(), i) }
+    for g in s.owned {
+        if at.lookup_str(g.key) is .Some(i) {
+            games[i].minutes = std.num.max(games[i].minutes, g.minutes)
+            games[i].played_at = std.num.max(games[i].played_at, g.played_at)
+        } else {
+            games.push(g.clone())
+        }
+    }
+    for p in s.saved.started {
+        if at.lookup_str(p.key) is .Some(i) { games[i].played_at = std.num.max(games[i].played_at, p.at) }
+    }
+    games.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }
+    s.games = move games
+    s.items_due = true
+}
+
+pub fn find_game(s: State, key: str) -> Option<u64> {
+    for i in 0..s.games.len() { if s.games[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// The Steam app id, or 0 for other launchers' games.
+pub fn Game.app(g: Game) -> u64 { if g.source == .Steam { std.text.parse_u64(g.id) ?? 0 } else { 0 } }
+
+/// Where the Steam store describes this game, or 0 if it doesn't.
+pub fn State.shop(s: State, g: Game) -> u64 { if g.source == .Steam { g.app() } else { s.twins.lookup_str(g.key) ?? 0 } }
+
+pub fn State.item(s: State, id: u64) -> Option<Item> { if id == 0 { .None } else { s.items.get_cloned(id) } }
+
+/// Artwork from disk when the launcher has it, or else from the store.
+pub fn cover_of(s: State, g: Game) -> str {
+    if !g.cover.is_empty() { return g.cover.clone() }
+    if s.item(s.shop(g)) is .Some(i) { i.cover.clone() } else { "" }
+}
+
+pub fn hero_of(s: State, g: Game) -> str {
+    if !g.hero.is_empty() { return g.hero.clone() }
+    if s.item(s.shop(g)) is .Some(i) { i.hero.clone() } else { "" }
+}
+
+pub fn wide_of(s: State, g: Game) -> str {
+    if !g.wide.is_empty() { return g.wide.clone() }
+    let .Some(i) = s.item(s.shop(g)) else { return "" }
+    if i.wide.is_empty() { i.header.clone() } else { i.wide.clone() }
+}
+
+pub fn count_from(s: State, source: Option<Source>) -> u64 {
+    let n: u64 = 0
+    for g in s.games { if from_source(g, source) { n += 1 } }
+    n
+}
+
+priv fn from_source(g: Game, source: Option<Source>) -> bool {
+    match source {
+        .Some(want) => g.source == want
+        .None => true
+    }
+}
+
+pub fn State.is_favourite(s: State, key: str) -> bool { s.saved.favourites.any({ k => k == key }) }
+
+pub fn State.in_collection(s: State, name: str, key: str) -> bool {
+    if name == FAVOURITES { return s.is_favourite(key) }
+    for c in s.saved.collections { if c.name == name { return c.keys.any({ k => k == key }) } }
+    false
+}
+
+/// Positions in `games` that pass the current filters, in the chosen order.
+pub fn visible(s: State) -> Vec<u64> {
+    let want = std.text.lower(s.find.trim())
+    let out: Vec<u64> = []
+    for i in 0..s.games.len() {
+        let g = s.games[i]
+        if !from_source(g, s.filter) || (s.saved.installed_only && !g.installed) { continue }
+        if !s.collection.is_empty() && !s.in_collection(s.collection, g.key) { continue }
+        if want.is_empty() || std.text.lower(g.name).contains(want) { out.push(i) }
+    }
+    // `games` is already in order of name.
+    if s.sort != .Name {
+        let rank: Vec<u64> = []
+        for g in s.games { rank.push(match s.sort { .Recent | .Name => g.played_at, .Played => g.minutes, .Size => g.bytes }) }
+        out.sort_by { a, b => if rank[a] != rank[b] { rank[b].cmp(rank[a]) } else { a.cmp(b) } }
+    }
+    out
+}
+
+/// Soundtracks, art books and other add-ons can be installed, but not played.
+priv fn State.playable(s: State, g: Game) -> bool {
+    let .Some(i) = s.item(g.app()) else { return true }
+    i.kind != 3 && i.kind != 4 && i.kind != 7 && i.kind != 11
+}
+
+/// Games by when they were last played, newest first. Installed ones come before the rest.
+pub fn recent_games_here(s: State, most: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.games.len() {
+        let g = s.games[i]
+        if (g.played_at > 0 || g.installed) && s.playable(g) { out.push(i) }
+    }
+    out.sort_by { a, b =>
+        let x = s.games[a]
+        let y = s.games[b]
+        if x.installed != y.installed { if x.installed { .Less } else { .Greater } }
+        else if x.played_at != y.played_at { y.played_at.cmp(x.played_at) } else { a.cmp(b) }
+    }
+    out.truncate(most)
+    out
+}
+
+/// The installed game played last, for the top of Home and Library.
+pub fn featured(s: State) -> Option<u64> {
+    let first = recent_games_here(s, 1)
+    if first.is_empty() || s.games[first[0]].played_at == 0 { .None } else { .Some(first[0]) }
+}
+
+pub const PALETTE_ROWS: u64 = 7
+
+/// What the launcher offers for what has been typed: names that start with it, then the rest.
+pub fn palette_hits(s: State) -> Vec<u64> {
+    let want = std.text.lower(s.palette_find.trim())
+    if want.is_empty() { return recent_games_here(s, PALETTE_ROWS) }
+    let out: Vec<u64> = []
+    let rest: Vec<u64> = []
+    for i in 0..s.games.len() {
+        let name = std.text.lower(s.games[i].name)
+        if name.starts_with(want) { out.push(i) } else if name.contains(want) { rest.push(i) }
+    }
+    for i in rest { out.push(i) }
+    out.truncate(PALETTE_ROWS)
+    out
+}
+
+priv fn run(mut s: State, move what: Launch) -> bool {
+    match move what {
+        .Uri(uri) => s.acts.push(.Open { uri: move uri })
+        .Exe { path, args } => s.acts.push(.Run { path: move path, args: move args })
+        .App { id } => s.acts.push(.StartApp { id: move id })
+        .Nothing => return false
+    }
+    true
+}
+
+/// Starts the uninstaller for the game that Vapor asked about.
+priv fn remove_now(mut s: State) {
+    let key = std.mem.take(mut s.asking)
+    let .Some(i) = find_game(s, key) else { return }
+    let name = s.games[i].name.clone()
+    let from = s.games[i].source
+    let by_hand = s.games[i].by_hand()
+    if !run(mut s, s.games[i].remove.clone()) { return }
+    s.leaving.retain { l => l.key != key }
+    s.leaving.push(Leaving { key: move key, name: name.clone(), until: s.now + LEAVING_FOR })
+    s.leaving_at = s.now + LEAVING_EVERY
+    say(mut s, match from {
+        .Minecraft => "Opening Windows Settings"
+        .Rsi => "Opening the RSI Launcher"
+        .Epic => "Opening your Epic Games library"
+        .Ea => "Opening EA's uninstaller for $name"
+        .Riot => "Opening the Riot Client to uninstall $name"
+        .Steam | .Blizzard => if by_hand { "Opening Battle.net" } else { "Opening ${Source.label(from)} to uninstall $name" }
+    })
+}
+
+/// Called after a scan. Says so when a game that was being uninstalled is no longer there.
+pub fn see_gone(mut s: State) {
+    let gone: Vec<str> = []
+    for l in s.leaving { if !s.local.any({ g => g.key == l.key && g.installed }) { gone.push(l.key.clone()) } }
+    for key in gone {
+        for l in s.leaving { if l.key == key { s.acts.push(.Notify { text: "${l.name} is uninstalled" }) } }
+        s.leaving.retain { l => l.key != key }
+        s.saved.started.retain { p => p.key != key }
+        s.acts.push(.Save)
+        if s.open_game == key && find_game(s, key) is .None { s.open_game = "" }
+        // The room it left shows up straight away.
+        s.disks_at = 0
+    }
+}
+
+priv fn play(mut s: State, key: str) {
+    let .Some(i) = find_game(s, key) else { return }
+    let name = s.games[i].name.clone()
+    let installed = s.games[i].installed
+    if !run(mut s, s.games[i].launch.clone()) {
+        say(mut s, "Vapor doesn't know how to start $name.")
+        return
+    }
+    if installed {
+        s.games[i].played_at = s.now
+        s.saved.started.retain { p => p.key != key }
+        s.saved.started.push(Started { key: key.clone(), at: s.now })
+        s.acts.push(.Save)
+        // These launchers have no way to be told to start the game itself.
+        say(mut s, if key == "minecraft:java" { "Opening the Minecraft Launcher. Press Play there." }
+            else if s.games[i].source == .Rsi { "Opening the RSI Launcher. Press Launch Game there." } else { "Starting $name" })
+    } else {
+        say(mut s, "Opening the installer for $name")
+    }
+}
+
+/// Turns `item` on or off in a list.
+priv fn flip(mut list: Vec<str>, item: str) {
+    if list.any({ x => x == item }) { list.retain { x => x != item } } else { list.push(item.clone()) }
+}
+
+priv fn new_collection(mut s: State, key: str) {
+    let name = s.collection_draft.trim()
+    if name.is_empty() { return }
+    if name.len() > 60 {
+        say(mut s, "That name is too long.")
+        return
+    }
+    if name == FAVOURITES || s.saved.collections.any({ c => c.name == name }) {
+        say(mut s, "You already have a collection called $name.")
+        return
+    }
+    let keys: Vec<str> = if key.is_empty() { [] } else { [key.clone()] }
+    s.saved.collections.push(Collection { name: move name, keys: move keys })
+    s.saved.collections.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }
+    s.collection_draft = ""
+    s.acts.push(.Save)
+}
+
+// --------------------------------------------------------------------------------- downloads
+
+/// Takes in what Steam's files say now.
+pub fn set_downloads(mut s: State, move list: Vec<Download>, move feed: Feed) {
+    let finished: Vec<str> = []
+    for old in s.downloads {
+        if old.running && !list.any({ d => d.id == old.id }) { finished.push(old.name.clone()) }
+    }
+    if feed.done != s.feed_done || feed.speeds.len() != s.speeds.len() {
+        s.feed_done = feed.done
+        s.feed_at = s.now
+    }
+    s.speeds = feed.speeds.clone()
+    s.downloads = move list
+    if finished.is_empty() { return }
+    s.acts.push(.Scan)
+    if s.saved.notice_downloads {
+        s.acts.push(.Notify { text: if finished.len() == 1 { "${finished[0]} is ready to play" } else { "${finished.len()} games are ready to play" } })
+    }
+}
+
+/// Bytes a second at the last reading.
+pub fn State.speed(s: State) -> u64 { if s.speeds.is_empty() { 0 } else { s.speeds[s.speeds.len() - 1] } }
+
+/// `d` as it probably is now. Steam reports the speed about once a minute.
+pub fn State.moved(s: State, d: Download) -> Download {
+    let out = d.clone()
+    if d.running && s.speed() > 0 {
+        let since = if s.now > s.feed_at { std.num.min(s.now - s.feed_at, 90) } else { 0 }
+        // The last byte is Steam's to report.
+        out.done = std.num.max(d.done, std.num.min(d.done + s.speed() * since, d.total * 99 / 100))
+    }
+    out
+}
+
+pub fn State.download_of(s: State, key: str) -> Option<Download> {
+    for d in s.downloads { if d.key == key { return .Some(s.moved(d)) } }
+    .None
+}
+
+/// Games that finished installing or updating in the last two weeks, newest first.
+pub fn completed(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.games.len() {
+        let g = s.games[i]
+        if g.installed && g.updated_at + 1_209_600 > s.now && !s.downloads.any({ d => d.key == g.key }) { out.push(i) }
+    }
+    out.sort_by { a, b => s.games[b].updated_at.cmp(s.games[a].updated_at) }
+    out.truncate(6)
+    out
+}
+
+// ----------------------------------------------------------------------------------- friends
+
+pub fn refresh_friends(mut s: State) {
+    if !s.signed_in() || !s.has_key() || s.friends_busy { return }
+    s.friends_busy = true
+    s.friends_at = s.now
+    if s.friends_load != .Ready { s.friends_load = .Busy }
+    let url = friends_url(s.key, s.saved.steam_id)
+    fetch(mut s, .FriendIds, move url, "")
+}
+
+pub fn refresh_account(mut s: State) {
+    if !s.signed_in() || !s.has_key() { return }
+    refresh_friends(mut s)
+    let url = owned_url(s.key, s.saved.steam_id)
+    fetch(mut s, .Owned, move url, "")
+}
+
+priv fn friends_failed(mut s: State, move why: str) {
+    s.friends_busy = false
+    s.people_left = 0
+    s.people_next = []
+    s.jobs.retain { _, j => j != .People }
+    // A list that loaded earlier is more use than an error, and the next refresh is soon.
+    if s.friends_load != .Ready { s.friends_load = .Failed { why: move why } }
+}
+
+/// Drops everything that came from the account, and any reply still on its way.
+priv fn forget_account(mut s: State) {
+    s.jobs.retain { _, j => !(j is .FriendIds || j is .People || j is .Owned || j is .Verify(_)) }
+    s.me = .None
+    s.friends = []
+    s.friends_load = .Idle
+    s.friends_busy = false
+    s.people_left = 0
+    s.people_next = []
+    s.picked = ""
+    s.unread = []
+    s.unread_next = []
+    s.people = .All
+    s.owned = []
+    rebuild(mut s)
+}
+
+pub fn find_friend(s: State, id: str) -> Option<Friend> {
+    for f in s.friends { if f.id == id { return .Some(f.clone()) } }
+    .None
+}
+
+/// What an invite would say now: the game being played, or else the Steam game that is open.
+pub fn invite_now(s: State) -> str {
+    if s.me is .Some(me) {
+        let text = invite_text(me)
+        if !text.is_empty() { return text }
+    }
+    let .Some(i) = find_game(s, s.open_game) else { return "" }
+    let g = s.games[i]
+    if g.source != .Steam { return "Want to play ${g.name}?" }
+    "Want to play ${g.name}? $STORE/app/${g.id}"
+}
+
+priv fn invite(mut s: State, id: str) {
+    let .Some(f) = find_friend(s, id) else { return }
+    let text = invite_now(s)
+    if text.is_empty() {
+        say(mut s, "Start a game, or open one in your library, then invite ${f.name}.")
+        return
+    }
+    s.acts.push(.Copy { text: move text })
+    if s.chat == .Ready {
+        go(mut s, .Friends)
+        pick(mut s, id)
+    } else { s.acts.push(.Open { uri: chat_link(f) }) }
+    say(mut s, "Invite copied. Paste it into the chat with ${f.name}.")
+}
+
+/// `target` is what the browser asked for when Steam sent it back.
+pub fn redirected(mut s: State, target: str) {
+    let .Waiting { port, nonce } = s.auth.clone() else { return }
+    // Anyone can open a link to this address, so a wrong one is ignored and Vapor keeps waiting.
+    let .Some(claim) = openid_claim(target, port, nonce) else { return }
+    s.auth = .Checking
+    s.acts.push(.StopListening)
+    fetch(mut s, .Verify { id: claim.id.clone() }, openid_endpoint(), claim.check.clone())
+}
+
+// ------------------------------------------------------------------------------------- store
+
+/// Asks the store about every game on show that it hasn't described yet.
+priv fn ask_items(mut s: State) {
+    if s.now < s.items_again { return }
+    s.items_due = false
+    let want: Vec<u64> = []
+    if s.offer != 0 { want.push(s.offer) }
+    for id in s.results { want.push(id) }
+    for g in s.games {
+        want.push(s.shop(g))
+        // Riot, Minecraft and Star Citizen aren't in the Steam store, and Vapor has their artwork.
+        if g.source == .Steam || g.source == .Riot || !g.cover.is_empty() || s.twins.contains(g.key) { continue }
+        s.twins.insert(g.key.clone(), 0)
+        let url = search_url(s.country, g.name)
+        fetch(mut s, .Twin { key: g.key.clone(), name: g.name.clone() }, move url, "")
+    }
+    for f in s.friends { want.push(std.text.parse_u64(f.app) ?? 0) }
+    for id in s.saved.kept { want.push(id) }
+    for shelf in s.shelves { for id in shelf.ids { want.push(id) } }
+    let batch: Vec<u64> = []
+    for id in want {
+        if id == 0 || s.asked.contains(id) { continue }
+        s.asked.insert(id, true)
+        batch.push(id)
+        if batch.len() == ITEMS_AT_ONCE {
+            let full = std.mem.take(mut batch)
+            fetch_items(mut s, move full)
+        }
+    }
+    if !batch.is_empty() { fetch_items(mut s, move batch) }
+}
+
+priv fn fetch_items(mut s: State, move ids: Vec<u64>) {
+    let url = items_url(s.country, ids.view_of())
+    fetch(mut s, .Items { ids: move ids }, move url, "")
+}
+
+priv fn load_shelves(mut s: State) {
+    if s.shelves_load == .Busy { return }
+    s.shelves_load = .Busy
+    s.shelves = []
+    s.shelves_left = LISTS.len()
+    s.items_again = 0
+    for ix in 0..LISTS.len() {
+        s.shelves.push(Shelf { title: LISTS[ix].0.clone(), ids: [] })
+        let url = list_url(s.country, LISTS[ix].1)
+        fetch(mut s, .List { ix }, move url, "")
+    }
+    if s.tags.is_empty() { fetch(mut s, .Tags, tags_url(), "") }
+}
+
+/// The games on a shelf that can be shown.
+pub fn shelf_items(s: State, ids: Vec<u64>, most: u64) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for id in ids {
+        if out.len() >= most { break }
+        if s.item(id) is .Some(i) { if !i.adult && !i.name.is_empty() { out.push(i.clone()) } }
+    }
+    out
+}
+
+/// The games that take turns at the top of Discover: popular ones on sale that aren't owned.
+pub fn slides(s: State) -> Vec<Item> {
+    let out: Vec<Item> = []
+    if s.shelves.len() < 2 { return out }
+    for i in shelf_items(s, s.shelves[1].ids, 25) {
+        if out.len() < SLIDES && !i.hero.is_empty() && find_game(s, "steam:${i.id}") is .None { out.push(i.clone()) }
+    }
+    out
+}
+
+/// The first few tags, such as "Open World • RPG".
+pub fn genres(s: State, i: Item) -> str {
+    let out: Vec<str> = []
+    for t in i.tags { if out.len() < 2 { if s.tags.get_cloned(t) is .Some(name) { out.push(name.clone()) } } }
+    std.text.join(out, "  •  ")
+}
+
+priv fn search_store(mut s: State, text: str) {
+    let term = text.trim()
+    if term == s.results_for { return }
+    s.results_for = term.clone()
+    s.results = []
+    if term.is_empty() {
+        s.results_load = .Idle
+        return
+    }
+    s.results_load = .Busy
+    let url = search_url(s.country, term)
+    fetch(mut s, .Search { term: move term }, move url, "")
+}
+
+priv fn open_offer(mut s: State, id: u64) {
+    s.page = .Discover
+    s.open_game = ""
+    s.offer = id
+    // Ask again if the last try failed.
+    if s.item(id) is .None && !s.jobs_ask(id) { let _ = s.asked.remove(id) }
+    s.items_due = true
+    s.items_again = 0
+    if s.tags.is_empty() && !s.busy_with(.Tags) { fetch(mut s, .Tags, tags_url(), "") }
+}
+
+priv fn State.busy_with(s: State, job: Job) -> bool {
+    let any = false
+    s.jobs.for_each { _, j => if j == job { any = true } }
+    any
+}
+
+/// Whether a request about store game `id` is on its way.
+pub fn State.jobs_ask(s: State, id: u64) -> bool {
+    let any = false
+    s.jobs.for_each { _, j => if j is .Items { ids } { if ids.contains(id) { any = true } } }
+    any
+}
+
+// ---------------------------------------------------------------------------------- messages
+
+/// Leaves whatever is open on a page.
+priv fn go(mut s: State, page: Page) {
+    s.page = page
+    s.open_game = ""
+    s.offer = 0
+    s.open_shelf = .None
+    if page == .Discover {
+        s.slide_at = s.now
+        if s.shelves_load is .Idle || s.shelves_load is .Failed(_) { load_shelves(mut s) }
+    }
+    if page == .Downloads { s.looked_at = 0 }
+}
+
+priv fn open_game(mut s: State, key: str) {
+    if s.page != .Home { s.page = .Library }
+    s.offer = 0
+    s.tab = .Overview
+    s.collection_draft = ""
+    if s.detail.key != key { s.detail = Detail {} }
+    s.open_game = key.clone()
+    s.acts.push(.Look)
+}
+
+priv fn close_palette(mut s: State) {
+    s.palette = false
+    s.palette_find = ""
+    s.palette_at = 0
+}
+
+/// Escape and the back buttons: closes the topmost thing.
+priv fn back(mut s: State, had_menu: bool) {
+    if had_menu { return }
+    if !s.asking.is_empty() { s.asking = "" }
+    else if s.palette { close_palette(mut s) }
+    else if !s.zoom.is_empty() { s.zoom = "" }
+    else if !s.open_game.is_empty() { s.open_game = "" }
+    else if s.offer != 0 { s.offer = 0 }
+    else if s.open_shelf is .Some(_) { s.open_shelf = .None }
+}
+
+pub fn update(mut s: State, move msg: Msg) {
+    if msg is .Tick { return }
+    let had_menu = s.menu != .Closed
+    // Choosing anything closes the menu it was chosen from. Typing a collection's name doesn't.
+    if !(msg is .Menu(_)) && !(msg is .CollectionDraft(_)) { s.menu = .Closed }
+    match move msg {
+        .Tick => {}
+        .Go { page } => go(mut s, page)
+        .Back => back(mut s, had_menu)
+        .Menu { which } => s.menu = if s.menu == which { .Closed } else { which }
+        .CloseMenu => {}
+        .CloseWindow => if s.saved.tray { s.hidden = true } else { s.quit = true }
+        .Palette => {
+            let open = !s.palette
+            close_palette(mut s)
+            s.zoom = ""
+            s.asking = ""
+            s.palette = open
+            s.palette_focus = open
+        }
+        .PaletteFind { text } => {
+            s.palette_find = move text
+            s.palette_at = 0
+        }
+        .PaletteMove { down } => {
+            let n = palette_hits(s).len()
+            if n > 0 { s.palette_at = if down { (s.palette_at + 1) % n } else { (s.palette_at + n - 1) % n } }
+        }
+        .PaletteGo { ix } => {
+            let hits = palette_hits(s)
+            if ix < hits.len() {
+                let key = s.games[hits[ix]].key.clone()
+                close_palette(mut s)
+                play(mut s, key)
+            } else {
+                // Not in the library, so look in the store.
+                let text = s.palette_find.trim()
+                if text.is_empty() { return }
+                close_palette(mut s)
+                go(mut s, .Discover)
+                s.store_find = text.clone()
+                search_store(mut s, text)
+            }
+        }
+        .Filter { source } => {
+            s.filter = source
+            s.shown = PAGE_SIZE
+        }
+        .ShowCollection { name } => {
+            s.collection = move name
+            s.shown = PAGE_SIZE
+        }
+        .SortBy { by } => s.sort = by
+        .Listed { on } => {
+            s.saved.listed = on
+            s.acts.push(.Save)
+        }
+        .Find { text } => {
+            s.find = move text
+            s.shown = PAGE_SIZE
+        }
+        .InstalledOnly => {
+            s.saved.installed_only = !s.saved.installed_only
+            s.shown = PAGE_SIZE
+            s.acts.push(.Save)
+        }
+        .More => s.shown = std.num.min(s.shown + PAGE_SIZE, MAX_SHOWN)
+        .OpenGame { key } => open_game(mut s, key)
+        .OpenTab { tab } => s.tab = tab
+        .Zoom { src } => s.zoom = move src
+        .Play { key } => play(mut s, key)
+        .Favourite { key } => {
+            flip(mut s.saved.favourites, key)
+            s.acts.push(.Save)
+        }
+        .CollectionDraft { text } => s.collection_draft = move text
+        .NewCollection { key } => new_collection(mut s, key)
+        .InCollection { name, key } => {
+            for i in 0..s.saved.collections.len() {
+                if s.saved.collections[i].name == name { flip(mut s.saved.collections[i].keys, key) }
+            }
+            s.acts.push(.Save)
+        }
+        .DropCollection { name } => {
+            s.saved.collections.retain { c => c.name != name }
+            if s.collection == name { s.collection = "" }
+            s.acts.push(.Save)
+        }
+        .Folder { key } => if find_game(s, key) is .Some(i) { s.acts.push(.Folder { dir: s.games[i].dir.clone() }) }
+        .Remove { key } => if find_game(s, key) is .Some(i) { if s.games[i].remove != .Nothing { s.asking = move key } }
+        .RemoveNow => remove_now(mut s)
+        .AskSteam { what, id } => s.acts.push(.Open { uri: "steam://$what/$id" })
+        .Rescan => {
+            s.acts.push(.Scan)
+            refresh_account(mut s)
+            say(mut s, "Library refreshed")
+        }
+        .SignIn => if s.auth == .Off { s.acts.push(.Listen) }
+        .CancelSignIn => {
+            s.auth = .Off
+            s.jobs.retain { _, j => !(j is .Verify(_)) }
+            s.acts.push(.StopListening)
+        }
+        .SignOut => {
+            s.saved.steam_id = ""
+            s.saved.name = ""
+            forget_account(mut s)
+            s.acts.push(.Save)
+            s.acts.push(.ForgetChat)
+        }
+        .KeyDraft { text } => s.key_draft = move text
+        .SaveKey => {
+            let key = std.text.upper(s.key_draft.trim())
+            if !is_api_key(key) {
+                say(mut s, "That isn't a Steam Web API key. It has 32 letters and digits.")
+                return
+            }
+            s.key = move key
+            s.key_draft = ""
+            forget_account(mut s)
+            s.acts.push(.SaveKey)
+            refresh_account(mut s)
+        }
+        .ForgetKey => {
+            s.key = ""
+            forget_account(mut s)
+            s.acts.push(.SaveKey)
+        }
+        .OpenKeyPage => s.acts.push(.Open { uri: "https://steamcommunity.com/dev/apikey" })
+        .RefreshFriends => {
+            if !s.friends_busy { s.friends_load = .Busy }
+            refresh_friends(mut s)
+        }
+        .PickFriend { id } => pick(mut s, id)
+        .FriendFind { text } => s.friend_find = move text
+        .ShowPeople { which } => s.people = which
+        .ReloadChat => s.acts.push(.StartChat)
+        .LeaveChat => s.acts.push(.ForgetChat)
+        .ChatInSteam { id } => if find_friend(s, id) is .Some(f) { s.acts.push(.Open { uri: chat_link(f) }) }
+        .Profile { id } => if is_steam_id(id) { s.acts.push(.Open { uri: "https://steamcommunity.com/profiles/$id" }) }
+        .OpenPage { url } => s.acts.push(.Open { uri: move url })
+        .Join { id } => {
+            let .Some(f) = find_friend(s, id) else { return }
+            let link = join_link(f)
+            if link.is_empty() { return }
+            s.acts.push(.Open { uri: move link })
+            say(mut s, "Joining ${f.name} in ${f.game}")
+        }
+        .Invite { id } => invite(mut s, id)
+        .Chat { id } => {
+            go(mut s, .Friends)
+            pick(mut s, id)
+        }
+        .AddFriend => s.acts.push(.Open { uri: "steam://openurl/https://steamcommunity.com/my/friends/add" })
+        .StoreFind { text } => {
+            s.store_focus = text.is_empty() != s.store_find.is_empty()
+            s.store_find = move text
+            s.offer = 0
+            if s.store_find.trim().is_empty() { search_store(mut s, "") }
+        }
+        .StoreSearch { text } => if s.store_find == text { search_store(mut s, text) }
+        .Slide { ix } => {
+            s.slide = ix
+            s.slide_at = s.now
+        }
+        .OpenShelf { ix } => s.open_shelf = .Some(ix)
+        .OpenOffer { id } => open_offer(mut s, id)
+        .OpenInSteam { id } => s.acts.push(.Open { uri: if id == 0 { "steam://store" } else { "steam://store/$id" } })
+        .KeepOffer { id } => {
+            if s.saved.kept.contains(id) { s.saved.kept.retain { x => x != id } } else { s.saved.kept.push(id) }
+            s.items_due = true
+            s.acts.push(.Save)
+        }
+        .ReloadStore => {
+            load_shelves(mut s)
+            if s.results_load is .Failed(_) {
+                s.results_for = ""
+                let again = s.store_find.clone()
+                search_store(mut s, again)
+            }
+        }
+        .SteamPage { path } => s.acts.push(.Open { uri: "steam://$path" })
+        .OpenSection { section } => {
+            s.page = .Settings
+            s.open_game = ""
+            s.section = section
+        }
+        .StartWith { page } => {
+            s.saved.start = page.label()
+            s.acts.push(.Save)
+        }
+        .Autostart => s.acts.push(.Autostart { on: !s.autostart })
+        .Tray => {
+            s.saved.tray = !s.saved.tray
+            s.acts.push(.Save)
+        }
+        .Covers { size } => {
+            s.saved.covers = size
+            s.acts.push(.Save)
+        }
+        .NoticeFriends => {
+            s.saved.notice_friends = !s.saved.notice_friends
+            s.acts.push(.Save)
+        }
+        .NoticeDownloads => {
+            s.saved.notice_downloads = !s.saved.notice_downloads
+            s.acts.push(.Save)
+        }
+        .ClearArt => s.acts.push(.ClearArt)
+        .CheckUpdate => check_update(mut s, true)
+        .Update => {
+            let .Some(r) = s.update else { return }
+            if s.updating != .No { return }
+            s.updating = .Fetching { percent: 0 }
+            s.acts.push(.GetUpdate { release: r.clone() })
+            say(mut s, "Vapor will restart in a moment")
+        }
+    }
+}
+
+/// Whether Vapor is looking for a newer version now.
+pub fn State.checking(s: State) -> bool { s.busy_with(.Newest { told: true }) || s.busy_with(.Newest { told: false }) }
+
+priv fn check_update(mut s: State, told: bool) {
+    s.update_at = s.now + UPDATE_EVERY
+    if told { s.jobs.retain { _, j => !(j is .Newest(_)) } } else if s.checking() || s.updating != .No { return }
+    fetch(mut s, .Newest { told }, newest_url(), "")
+}
+
+/// Files what a release says about itself.
+priv fn found_release(mut s: State, r: Release, told: bool) {
+    if !newer(r.version, VERSION) {
+        s.update = .None
+        if told { say(mut s, "Vapor is up to date") }
+        return
+    }
+    if s.updating != .No { return }
+    let known = if s.update is .Some(have) { have.version == r.version } else { false }
+    s.update = .Some(r.clone())
+    if !known { s.acts.push(.Notify { text: "Vapor ${r.version} is ready to install" }) }
+}
+
+/// The update stopped, so it can be tried again.
+pub fn update_failed(mut s: State, move why: str) {
+    s.updating = .No
+    say(mut s, move why)
+}
+
+/// Shows a friend's chat. Opening it marks its messages as read, so Vapor only does this when asked.
+priv fn pick(mut s: State, id: str) {
+    if !is_steam_id(id) { return }
+    s.picked = id.clone()
+    s.people = if s.people == .Groups { .All } else { s.people }
+    s.unread.retain { u => u != id }
+    s.unread_next.retain { u => u != id }
+    s.acts.push(.ChatWith { id: id.clone() })
+}
+
+/// The chat page's title, which is all Vapor sees of the messages. While some are unread it goes
+/// round between its own name and "<friend> says..." for each friend who wrote.
+pub fn chat_title(mut s: State, title: str) {
+    s.unread_at = s.now
+    if title.ends_with(SAYS) {
+        let name = title[0..title.len() - SAYS.len()]
+        for f in s.friends {
+            if f.name == name {
+                if !s.unread_next.contains(f.id) { s.unread_next.push(f.id.clone()) }
+                if !s.unread.contains(f.id) { s.unread.push(f.id.clone()) }
+            }
+        }
+        return
+    }
+    s.unread = std.mem.take(mut s.unread_next)
+}
+
+/// Goes to the page chosen in Settings.
+pub fn start(mut s: State) {
+    let page: Page = .Home
+    for p in PAGES { if p.label() == s.saved.start { page = p } }
+    go(mut s, page)
+    s.update_at = std.num.max(s.now, 1)
+}
+
+/// Called every turn of the main loop.
+pub fn on_time(mut s: State, now: u64) {
+    s.now = now
+    if s.note_until <= now { s.note = "" }
+    if s.friends_load != .Idle && now >= s.friends_at + FRIENDS_EVERY { refresh_friends(mut s) }
+    if s.items_due { ask_items(mut s) }
+    if s.update_at != 0 && now >= s.update_at { check_update(mut s, false) }
+    if !s.leaving.is_empty() && now >= s.leaving_at {
+        // Someone who changed their mind in the launcher leaves nothing to wait for.
+        s.leaving.retain { l => l.until > now }
+        s.leaving_at = now + LEAVING_EVERY
+        s.acts.push(.Scan)
+    }
+    if s.page == .Friends && s.chat == .Off && s.signed_in() && s.friends_load == .Ready {
+        s.chat = .Loading
+        s.acts.push(.StartChat)
+    }
+    // A page that has stopped naming anyone has nothing unread. It changes its title every two
+    // seconds, but only about once a minute while it is hidden.
+    if (!s.unread.is_empty() || !s.unread_next.is_empty()) && now > s.unread_at + if s.page == .Friends && !s.hidden { 8 } else { 150 } {
+        s.unread = []
+        s.unread_next = []
+    }
+    if s.page == .Discover && s.offer == 0 && now >= s.slide_at + SLIDE_SECONDS {
+        s.slide = (s.slide + 1) % SLIDES
+        s.slide_at = now
+    }
+}
+
+// ----------------------------------------------------------------------------------- replies
+
+priv const OFFLINE: str = "Steam didn't answer. Check your connection."
+
+/// Says who has started a game since the last look.
+priv fn notice_games(mut s: State, next: Vec<Friend>) {
+    let news: Vec<str> = []
+    for f in next {
+        if !f.playing() { continue }
+        if find_friend(s, f.id) is .Some(old) { if old.game != f.game { news.push("${f.name} is playing ${f.game}") } }
+    }
+    if news.is_empty() { return }
+    s.acts.push(.Notify { text: if news.len() == 1 { news[0].clone() } else { "${news.len()} friends started playing" } })
+}
+
+/// Files the reply to request `id`. `status` is the HTTP status, or 0 when nothing came back.
+pub fn finish(mut s: State, id: u64, status: u32, move body: Vec<u8>) {
+    // Signing out drops jobs, so a late reply has nowhere to go.
+    let .Some(job) = s.jobs.remove(id) else { return }
+    let ok = status == 200
+    match job {
+        .Art { src, kind } => {
+            if ok { s.raw.push(RawArt { src: src.clone(), kind, fresh: true, bytes: move body }) }
+            else { s.art.insert(src.clone(), .Failed) }
+        }
+        .FriendIds => {
+            if !ok {
+                friends_failed(mut s, if status == 0 { OFFLINE.clone() }
+                    else if status == 401 { "Steam won't share this friends list. Make it visible in your Steam privacy settings." }
+                    else if status == 403 { "Steam refused the API key. Check it in Settings." }
+                    else if status == 429 { "Steam is limiting requests for this key. Vapor will try again." }
+                    else { "Steam answered with error $status." })
+                return
+            }
+            let ids = friend_ids(body.view_of()) catch { std.json.Bad { .. } => {
+                friends_failed(mut s, "Steam sent a friends list Vapor can't read.")
+                return
+            } }
+            ids.push(s.saved.steam_id.clone())
+            s.people_next = []
+            s.people_left = 0
+            let at: u64 = 0
+            while at < ids.len() {
+                let end = std.num.min(at + 100, ids.len())
+                let url = people_url(s.key, ids.view_of()[at..end])
+                fetch(mut s, .People, move url, "")
+                s.people_left += 1
+                at = end
+            }
+        }
+        .People => {
+            if !ok {
+                friends_failed(mut s, if status == 0 { OFFLINE.clone() } else { "Steam answered with error $status." })
+                return
+            }
+            let more = people(body.view_of()) catch { std.json.Bad { .. } => {
+                friends_failed(mut s, "Steam sent a friends list Vapor can't read.")
+                return
+            } }
+            for f in more { s.people_next.push(f.clone()) }
+            s.people_left -= 1
+            if s.people_left > 0 { return }
+            let friends: Vec<Friend> = []
+            for f in s.people_next {
+                if f.id == s.saved.steam_id { s.me = .Some(f.clone()) } else { friends.push(f.clone()) }
+            }
+            sort_friends(mut friends)
+            if s.friends_load == .Ready && s.saved.notice_friends { notice_games(mut s, friends) }
+            s.friends = move friends
+            s.items_due = true
+            s.people_next = []
+            s.friends_busy = false
+            s.friends_load = .Ready
+            if s.me is .Some(me) {
+                if me.name != s.saved.name {
+                    s.saved.name = me.name.clone()
+                    s.acts.push(.Save)
+                }
+            }
+        }
+        .Owned => {
+            if !ok { return }
+            s.owned = owned_games(body.view_of()) catch { std.json.Bad { .. } => return }
+            rebuild(mut s)
+        }
+        .Verify { id: who } => {
+            s.auth = .Off
+            if !ok || !openid_confirmed(std.text.from_utf8_lossy(body.view_of())) {
+                say(mut s, if status == 0 { OFFLINE.clone() } else { "Steam didn't confirm that sign-in. Try again." })
+                return
+            }
+            s.saved.steam_id = who.clone()
+            s.saved.name = ""
+            s.acts.push(.Save)
+            if s.has_key() { refresh_account(mut s) } else {
+                go(mut s, .Settings)
+                s.section = .Privacy
+            }
+            say(mut s, "Signed in with Steam")
+        }
+        .List { ix } => {
+            s.shelves_left -= 1
+            if ok && ix < s.shelves.len() { s.shelves[ix].ids = list_ids(body.view_of()) catch { std.json.Bad { .. } => [] } }
+            if s.shelves_left > 0 { return }
+            let any = s.shelves.any({ shelf => !shelf.ids.is_empty() })
+            s.shelves_load = if any { .Ready } else { .Failed { why: "The Steam store didn't answer." } }
+            s.items_due = true
+        }
+        .Search { term } => {
+            if term != s.results_for { return }
+            if !ok {
+                s.results_load = .Failed { why: "The Steam store didn't answer." }
+                return
+            }
+            s.results = search_ids(body.view_of()) catch { std.json.Bad { .. } => {
+                s.results_load = .Failed { why: "The Steam store sent results Vapor can't read." }
+                return
+            } }
+            s.results_load = .Ready
+            s.items_due = true
+        }
+        .Twin { key, name } => {
+            if !ok { return }
+            let twin = same_game(body.view_of(), name) catch { std.json.Bad { .. } => 0 }
+            if twin == 0 { return }
+            s.twins.insert(key.clone(), twin)
+            s.items_due = true
+        }
+        .Items { ids } => {
+            let read = false
+            if ok {
+                let more: Vec<Item> = store_items(body.view_of()) catch { std.json.Bad { .. } => [] }
+                read = !more.is_empty()
+                for i in more { s.items.insert(i.id, i.clone()) }
+            }
+            // Let these be asked about again, but not straight away.
+            if !read {
+                for missed in ids { let _ = s.asked.remove(missed) }
+                s.items_again = s.now + 60
+                s.items_due = status != 200
+            }
+        }
+        .Newest { told } => {
+            let found: Option<Release> = if ok { read_release(body.view_of()) catch { std.json.Bad { .. } => .None } } else { .None }
+            if found is .Some(r) { found_release(mut s, r, told) }
+            else if told { say(mut s, "Vapor couldn't find out whether there is a newer version. Try again later.") }
+        }
+        .Tags => if ok { s.tags = tag_names(body.view_of()) catch { std.json.Bad { .. } => return } }
+    }
+}

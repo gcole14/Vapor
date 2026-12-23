@@ -1,0 +1,373 @@
+/// Carries out what `State` asks for: files, network, launching and artwork.
+namespace vapor
+
+priv const MAX_IMAGES: u64 = 230
+priv const MAX_FILE: u64 = 16_777_216
+/// As much of Steam's log as is read for one download.
+priv const LOG_TAIL: u64 = 1_048_576
+
+/// Folders Vapor reads and writes.
+pub struct Places {
+    /// Vapor's own folder.
+    pub home: str
+    pub program_data: str
+    /// The two Program Files folders.
+    pub programs: Vec<str>
+    /// Where Minecraft: Java Edition keeps its files.
+    pub minecraft: str
+    /// Where the RSI Launcher keeps its logs.
+    pub rsi: str
+    /// Windows' own icon font.
+    pub icons: str
+    /// This program.
+    pub exe: str
+}
+
+/// The file's bytes, or none when it can't be read.
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_FILE) catch { std.sys.IoError { .. } => return [] }
+    bytes.view_of().to_vec()
+}
+
+priv fn digest(bytes: [u8]) -> str {
+    let h = std.hash.Blake3.new()
+    h.update(bytes)
+    std.enc.hex_32(h.finish())
+}
+
+priv fn slashes(path: str) -> str { path.replace("\\", "/") }
+
+pub fn find_places() -> Places needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let places = Places {
+        home: "${slashes(std.sys.Env.var("LOCALAPPDATA") ?? ".")}/Vapor"
+        program_data: slashes(std.sys.Env.var("ProgramData") ?? "C:/ProgramData")
+        programs: [slashes(std.sys.Env.var("ProgramFiles") ?? "C:/Program Files"), slashes(std.sys.Env.var("ProgramFiles(x86)") ?? "C:/Program Files (x86)")]
+        minecraft: "${slashes(std.sys.Env.var("APPDATA") ?? ".")}/.minecraft"
+        rsi: "${slashes(std.sys.Env.var("APPDATA") ?? ".")}/rsilauncher/logs"
+        // Windows 10 has an older one, with the same pictures at the same places.
+        icons: if std.sys.Fs.exists("${slashes(std.sys.Env.var("SystemRoot") ?? "C:/Windows")}/Fonts/SegoeIcons.ttf") ?? false { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" }
+        exe: std.sys.Process.self_path() ?? ""
+    }
+    std.sys.Fs.make_dir_all("${places.home}/art") ?? ()
+    std.sys.Fs.make_dir_all("${places.home}/fonts") ?? ()
+    // Left by the update that started this version.
+    std.sys.Fs.remove(installer_path(places)) ?? ()
+    places
+}
+
+priv fn file_size(path: str) -> u64 needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return 0 }
+    info.len
+}
+
+/// Puts the fonts inside this program where Windows can load them. Gives their paths, or none
+/// when they can't be written, and then the page uses Windows' own font.
+pub fn unpack_fonts(at: Places) -> Vec<str> needs { std.sys.Fs, HostSys } {
+    let out: Vec<str> = []
+    for ix in 0u32..5 {
+        let path = "${at.home}/fonts/inter-$ix.ttf"
+        let nothing: Vec<u8> = []
+        let size = HostSys.font(ix, mut nothing)
+        if size == 0 { return [] }
+        if file_size(path) != size {
+            let bytes = std.Vec.zeroed_u8(size)
+            let _ = HostSys.font(ix, mut bytes)
+            std.sys.Fs.write_atomic(path, bytes.view_of()) catch { std.sys.IoError { .. } => return [] }
+        }
+        out.push(move path)
+    }
+    out
+}
+
+pub fn load_settings(mut s: State, at: Places) needs { std.sys.Fs, HostSys } {
+    let text = std.sys.Fs.read_regular_bounded("${at.home}/settings.json", MAX_FILE) catch { std.sys.IoError { .. } => return }
+    s.saved = std.json.decode_bytes<Saved>(text.view_of()) catch { std.json.Bad { .. } => Saved {} }
+    let sealed = std.sys.Fs.read_regular_bounded("${at.home}/steam-key.bin", MAX_FILE) catch { std.sys.IoError { .. } => return }
+    let key = unseal(sealed.view_of())
+    if is_api_key(key) { s.key = move key }
+}
+
+pub fn scan(mut s: State, at: Places) needs { std.sys.Fs, HostSys } {
+    let root = registry(.CurrentUser, "Software\\Valve\\Steam", "SteamPath")
+    if root.is_empty() { root = registry(.Machine, "SOFTWARE\\Valve\\Steam", "InstallPath") }
+    s.steam_root = slashes(root)
+    s.profile = steam_profile(s.steam_root)
+    let games = steam_scan(s.steam_root)
+    steam_played(mut games, steam_userdata(s.steam_root, s.profile.id))
+    s.local = move games
+    let programs = installed_programs()
+    for g in riot_scan("${at.program_data}/Riot Games") { if riot_listed(g, programs) { s.local.push(g.clone()) } }
+    for g in blizzard_scan("${at.program_data}/Battle.net/Agent/product.db") { s.local.push(g.clone()) }
+    for g in epic_scan("${at.program_data}/Epic/EpicGamesLauncher/Data/Manifests") { s.local.push(g.clone()) }
+    let dirs: Vec<str> = []
+    for p in programs { dirs.push(p.dir.clone()) }
+    for p in at.programs { for d in folders_in("$p/EA Games") { dirs.push(d.clone()) } }
+    for g in ea_scan(dirs, s.local) { s.local.push(g.clone()) }
+    for g in minecraft_scan(at.minecraft, "${at.programs[1]}/Minecraft Launcher") { s.local.push(g.clone()) }
+    let drives: Vec<str> = []
+    for d in s.disks { drives.push(d.letter.clone()) }
+    for g in rsi_scan(at.rsi, drives, programs) { s.local.push(g.clone()) }
+    for i in 0..s.local.len() { s.local[i].remove = remover(s.local[i], programs) }
+    rebuild(mut s)
+    see_gone(mut s)
+}
+
+priv fn listen(mut s: State) needs { HostSys, std.sys.Random } {
+    let port = HostSys.auth_listen()
+    let secret = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => [] }
+    if port == 0 || secret.len() != 32 {
+        HostSys.auth_stop()
+        say(mut s, "Vapor couldn't start the sign-in. Try again.")
+        return
+    }
+    let nonce = digest(secret.view_of())
+    let url = openid_url(port, nonce)
+    if HostSys.open_uri(std.bytes.of_str(url)) == 0 {
+        HostSys.auth_stop()
+        say(mut s, "Vapor couldn't open your browser.")
+        return
+    }
+    s.auth = .Waiting { port, nonce: move nonce }
+}
+
+pub fn act(mut s: State, at: Places) needs { std.sys.Fs, std.sys.Random, HostSys } {
+    let acts = std.mem.take(mut s.acts)
+    for a in acts {
+        match a {
+            .Open { uri } => if HostSys.open_uri(std.bytes.of_str(uri)) == 0 {
+                say(mut s, if uri.starts_with("steam:") { "Windows couldn't open that. Is Steam installed?" }
+                    else if uri.starts_with("com.epicgames") { "Windows couldn't open that. Is the Epic Games Launcher installed?" }
+                    else if uri.starts_with("origin2:") { "Windows couldn't open that. Is the EA app installed?" }
+                    else { "Windows couldn't open that link." })
+            }
+            .Run { path, args } => if HostSys.run(std.bytes.of_str(path), std.bytes.of_str(args)) == 0 {
+                say(mut s, "Windows couldn't start that. Refresh the library in case the game has moved.")
+            }
+            .StartApp { id } => if HostSys.start_app(std.bytes.of_str(id)) == 0 {
+                say(mut s, "Windows couldn't start that game. Refresh the library in case it was removed.")
+            }
+            .Folder { dir } => if HostSys.open_folder(std.bytes.of_str(dir)) == 0 { say(mut s, "Windows couldn't open that folder.") }
+            .Copy { text } => if HostSys.clipboard(std.bytes.of_str(text)) == 0 { say(mut s, "Vapor couldn't use the clipboard.") }
+            .Fetch { id, url, body } => if HostSys.http_start(id, std.bytes.of_str(url), std.bytes.of_str(body)) == 0 {
+                finish(mut s, id, 0, [])
+            }
+            .Listen => listen(mut s)
+            .StopListening => HostSys.auth_stop()
+            .Save => std.sys.Fs.write_atomic("${at.home}/settings.json", std.bytes.of_str(std.json.encode(s.saved))) catch { std.sys.IoError { .. } => {
+                say(mut s, "Vapor couldn't save its settings.")
+            } }
+            .SaveKey => {
+                let sealed = if s.key.is_empty() { [] } else { seal(s.key) }
+                std.sys.Fs.write_atomic("${at.home}/steam-key.bin", sealed.view_of()) catch { std.sys.IoError { .. } => say(mut s, "Vapor couldn't save the key.") }
+            }
+            .Scan => scan(mut s, at)
+            .Look => if find_game(s, s.open_game) is .Some(i) { s.detail = steam_detail(steam_userdata(s.steam_root, s.profile.id), s.games[i]) }
+            .Autostart { on } => {
+                s.autostart = HostSys.autostart(if on { 1 } else { 0 }) == 1
+                if s.autostart != on { say(mut s, "Windows wouldn't change that setting.") }
+            }
+            .ClearArt => clear_art(mut s, at)
+            .StartChat => HostSys.chat_start(std.bytes.of_str("${at.home}/steam-chat"), BASE)
+            .ChatWith { id } => HostSys.chat_friend(std.bytes.of_str(id))
+            .ForgetChat => HostSys.chat_forget(std.bytes.of_str("${at.home}/steam-chat"))
+            .GetUpdate { release } => {
+                std.sys.Fs.make_dir_all("${at.home}/update") ?? ()
+                let url = installer_url(release)
+                let path = installer_path(at)
+                if HostSys.update_fetch(std.bytes.of_str(url), std.bytes.of_str(path), std.bytes.of_str(release.sha256), release.size) == 0 {
+                    update_failed(mut s, "Vapor couldn't start the update.")
+                }
+            }
+            .Notify { text } => if !s.hidden || HostSys.notify(std.bytes.of_str(text)) == 0 { say(mut s, text.clone()) }
+        }
+    }
+}
+
+priv fn installer_path(at: Places) -> str { "${at.home}/update/Vapor-Setup.exe" }
+
+/// Follows the download of a newer Vapor and starts its installer. True when Vapor should close
+/// to make way for it.
+pub fn tend_update(mut s: State, at: Places) -> bool needs { HostSys } {
+    if !(s.updating is .Fetching(_)) { return false }
+    let got: u64 = 0
+    let state = HostSys.update_state(mut got)
+    if state == 1 {
+        let size = if s.update is .Some(r) { r.size } else { 0 }
+        s.updating = .Fetching { percent: if size == 0 { 0 } else { std.num.min(got * 100 / size, 100) } }
+    }
+    if state == 3 { update_failed(mut s, "The update didn't download properly. Try again later.") }
+    if state != 2 { return false }
+    if HostSys.run(std.bytes.of_str(installer_path(at)), std.bytes.of_str(INSTALL_ARGS)) == 0 {
+        update_failed(mut s, "Windows wouldn't start the update.")
+        return false
+    }
+    s.updating = .Installing
+    true
+}
+
+/// Looks at Steam's downloads: often while one is running or on show, and now and then otherwise.
+pub fn watch_downloads(mut s: State) needs { std.sys.Fs } {
+    let close = s.page == .Downloads || s.downloads.any({ d => d.running })
+    if s.steam_root.is_empty() || s.now < s.looked_at + if close { 2 } else { 20 } { return }
+    s.looked_at = s.now
+    let list = steam_manifests(s.steam_root)
+    // The log says which one Steam is on. It is only worth reading when something is waiting.
+    let feed = Feed {}
+    if !pending(list, feed).is_empty() {
+        let log = read_file("${s.steam_root}/logs/content_log.txt")
+        let from = if log.len() > LOG_TAIL { log.len() - LOG_TAIL } else { 0 }
+        feed = read_feed(std.text.from_utf8_lossy(log.view_of()[from..]))
+    }
+    let next = pending(list, feed)
+    set_downloads(mut s, move next, move feed)
+    // A game was installed or removed outside Vapor.
+    let here: u64 = 0
+    for g in s.local { if g.source == .Steam && g.installed { here += 1 } }
+    let there: u64 = 0
+    for m in list { if m.flags & 4 != 0 { there += 1 } }
+    if here != there { s.acts.push(.Scan) }
+}
+
+priv fn clear_art(mut s: State, at: Places) needs { std.sys.Fs } {
+    let freed: u64 = 0
+    let entries = std.sys.Fs.list("${at.home}/art") ?? []
+    for e in entries {
+        // Only the names Vapor gives its own files.
+        if e.name.len() != 64 { continue }
+        let path = "${at.home}/art/${e.name}"
+        let size = file_size(path)
+        std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => continue }
+        freed += size
+    }
+    say(mut s, if freed == 0 { "There was no saved artwork to clear." } else { "Cleared ${size_text(freed)} of artwork" })
+}
+
+/// Takes in finished requests and the sign-in redirect.
+pub fn collect(mut s: State) needs { HostSys } {
+    while next_reply() is .Some(r) { finish(mut s, r.id, r.status, r.body.clone()) }
+    if s.auth is .Waiting { port: _, nonce: _ } {
+        let target = poll_redirect()
+        if !target.is_empty() { redirected(mut s, target) }
+    }
+}
+
+// ----------------------------------------------------------------------------------- artwork
+
+/// Steam's covers never change under the same link, so they are kept between runs.
+priv fn cache_path(at: Places, src: str) -> str {
+    let name = digest(std.bytes.of_str(src))
+    "${at.home}/art/$name"
+}
+
+priv fn keeps(kind: ArtKind) -> bool { kind == .Cover || kind == .Hero }
+
+/// A picture's own path or link, without Vapor's marks.
+priv fn bare(src: str) -> str { if src.starts_with(FULL_PREFIX) { src[FULL_PREFIX.len()..].clone() } else { src.clone() } }
+
+/// Starts loading what the page needs, and lets go of what it doesn't when space runs short.
+pub fn queue_art(mut s: State, at: Places, turn: u64) -> Vec<ui.ImageId> needs { std.sys.Fs } {
+    let gone: Vec<ui.ImageId> = []
+    for w in wanted(s) {
+        match s.art.lookup_str(w.src) {
+            .Some(.Ready { image, w: iw, h: ih, used: _ }) => s.art.insert(w.src.clone(), .Ready { image, w: iw, h: ih, used: turn })
+            .Some(_) => {}
+            .None => {
+                s.art.insert(w.src.clone(), .Loading)
+                let link = bare(w.src)
+                if !link.starts_with("https://") {
+                    s.raw.push(RawArt { src: w.src.clone(), kind: w.kind, fresh: false, bytes: [] })
+                } else {
+                    let kept: Vec<u8> = []
+                    if keeps(w.kind) { kept = read_file(cache_path(at, w.src)) }
+                    if kept.is_empty() { fetch(mut s, .Art { src: w.src.clone(), kind: w.kind }, move link, "") }
+                    else { s.raw.push(RawArt { src: w.src.clone(), kind: w.kind, fresh: false, bytes: move kept }) }
+                }
+            }
+        }
+    }
+    let ready: u64 = 0
+    s.art.for_each { _, a => if a is .Ready { image: _, w: _, h: _, used: _ } { ready += 1 } }
+    while ready > MAX_IMAGES {
+        let oldest = ""
+        let least = turn
+        let victim = ui.ImageId.none()
+        s.art.for_each { k, a =>
+            if a is .Ready { image, w: _, h: _, used } {
+                if used < least {
+                    least = used
+                    oldest = k.clone()
+                    victim = image
+                }
+            }
+        }
+        if oldest.is_empty() { break }
+        let _ = s.art.remove(oldest)
+        gone.push(victim)
+        ready -= 1
+    }
+    gone
+}
+
+priv fn shrink(move img: image.Image, max_w: u32) -> Option<image.Image> {
+    if img.w <= max_w || img.w == 0 { return .Some(move img) }
+    let h = (img.h.to_u64() * max_w.to_u64() / img.w.to_u64()).to_u32()
+    let small = image.resample(img, max_w, std.num.max(h, 1), .Box) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .None }
+    .Some(move small)
+}
+
+/// Steam's backdrops are about a third as tall as they are wide. Cuts a taller one to that shape,
+/// a little below its middle, so that the page doesn't show only its sky.
+pub fn band(move img: image.Image) -> image.Image {
+    let keep = (img.w.to_u64() * 36 / 100).to_u32()
+    if img.h * 2 <= img.w || keep == 0 { return move img }
+    let row = img.w.to_u64() * 4
+    let from = (img.h - keep).to_u64() * 6 / 10 * row
+    let pixels = img.pixels.view_of()[from..from + keep.to_u64() * row].to_vec()
+    image.Image { w: img.w, h: keep, pixels: move pixels }
+}
+
+/// A cover is two parts wide and three tall. Cuts the middle out of a wide picture, so that
+/// shrinking it doesn't leave too little height to fill the cover.
+pub fn upright_part(move img: image.Image) -> image.Image {
+    let keep = img.h * 2 / 3
+    if img.w <= img.h || keep == 0 { return move img }
+    let skip = ((img.w - keep) / 2).to_u64() * 4
+    let row = img.w.to_u64() * 4
+    let pixels: Vec<u8> = std.Vec.with_capacity(keep.to_u64() * img.h.to_u64() * 4)
+    for y in 0..img.h.to_u64() { pixels.push_bytes(img.pixels.view_of()[y * row + skip..y * row + skip + keep.to_u64() * 4]) }
+    image.Image { w: keep, h: img.h, pixels: move pixels }
+}
+
+/// How wide a picture is kept, in pixels, and how much of a JPEG to decode, in eighths.
+/// The decoder only knows 1, 2, 4 and 8.
+priv fn detail_for(kind: ArtKind) -> (u32, u32) {
+    match kind {
+        .Cover => (400, 8)
+        .Hero | .Full => (1920, 8)
+        .Wide => (616, 8)
+        .Shot => (640, 4)
+        .Small => (184, 8)
+    }
+}
+
+/// Decodes the next waiting picture. `.None` inside the pair means it can't be shown.
+pub fn decode_next(mut s: State, at: Places) -> Option<(str, Option<image.Image>)> needs { std.sys.Fs, HostSys } {
+    let raw = s.raw.remove(0) catch { std.NotFound { .. } => return .None }
+    let src = raw.src.clone()
+    if src.starts_with(ICON_PREFIX) {
+        return .Some((src.clone(), program_icon(if src == LOGO { at.exe } else { src[ICON_PREFIX.len()..] }, 128)))
+    }
+    let bytes = if raw.bytes.is_empty() { read_file(bare(src)) } else { raw.bytes.clone() }
+    let (max_w, scale) = detail_for(raw.kind)
+    let caps = image.Caps.default()
+    let jpeg = bytes.len() > 2 && bytes[0] == 0xff && bytes[1] == 0xd8
+    let full = try {
+        if jpeg { image.jpeg_decode_with(bytes.view_of(), caps, image.JpegOptions { scale })? } else { image.decode(bytes.view_of(), caps)? }
+    } catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return .Some((src.clone(), .None)) }
+    if raw.fresh && keeps(raw.kind) {
+        std.sys.Fs.write_atomic(cache_path(at, src), bytes.view_of()) ?? ()
+    }
+    if raw.kind == .Hero { full = band(move full) }
+    if raw.kind == .Cover { full = upright_part(move full) }
+    .Some((src.clone(), shrink(move full, max_w)))
+}

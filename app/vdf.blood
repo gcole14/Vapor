@@ -1,0 +1,89 @@
+/// Reads Valve's KeyValues text format (`.vdf` and `.acf` files).
+namespace vapor
+
+/// One value with the lowercased, slash-joined keys that lead to it, such as `appstate/name`.
+pub struct KvEntry {
+    pub path: str
+    pub value: str
+}
+
+priv enum KvToken { Text(str), Open, Close, End }
+
+priv fn kv_token(src: [u8], mut at: u64) -> KvToken {
+    let n = src.len()
+    while at < n {
+        let c = src[at]
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            at += 1
+        } else if c == '/' && at + 1 < n && src[at + 1] == '/' {
+            while at < n && src[at] != '\n' { at += 1 }
+        } else {
+            break
+        }
+    }
+    if at >= n { return .End }
+    let first = src[at]
+    if first == '{' { at += 1; return .Open }
+    if first == '}' { at += 1; return .Close }
+    let out = std.bytes.Bytes.new()
+    if first != '"' {
+        while at < n && src[at] > ' ' && src[at] != '{' && src[at] != '}' && src[at] != '"' {
+            out.push_byte(src[at])
+            at += 1
+        }
+        return .Text(std.text.from_utf8_lossy(out.view_of()))
+    }
+    at += 1
+    while at < n && src[at] != '"' {
+        if src[at] == '\\' && at + 1 < n {
+            at += 1
+            let e = src[at]
+            out.push_byte(if e == 'n' { '\n' } else if e == 't' { '\t' } else { e })
+        } else {
+            out.push_byte(src[at])
+        }
+        at += 1
+    }
+    at += 1
+    .Text(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// Every value in `text`, in file order. Malformed input gives the entries read so far.
+pub fn kv_parse(text: str) -> Vec<KvEntry> {
+    let src = std.bytes.of_str(text)
+    let out: Vec<KvEntry> = []
+    let stack: Vec<str> = []
+    let key: Option<str> = .None
+    let at: u64 = 0
+    loop {
+        match move kv_token(src, mut at) {
+            .End => break
+            .Open => {
+                stack.push(std.text.ascii_lower_str(key ?? ""))
+                key = .None
+            }
+            .Close => {
+                let _ = (try stack.pop()).ok()
+                key = .None
+            }
+            .Text(t) => {
+                if key is .Some(k) {
+                    let path = std.text.join(stack, "/")
+                    if !path.is_empty() { path.push("/") }
+                    path.push(std.text.ascii_lower_str(k))
+                    out.push(KvEntry { path: move path, value: t.clone() })
+                    key = .None
+                } else {
+                    key = .Some(t.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The first value at `path`, or "".
+pub fn kv_get(entries: Vec<KvEntry>, path: str) -> str {
+    for e in entries { if e.path == path { return e.value.clone() } }
+    ""
+}

@@ -1,0 +1,123 @@
+/// Finds EA app games from the installer data that EA leaves in each game's folder.
+namespace vapor
+
+/// EA's files are UTF-8, or UTF-16 with a mark at the start.
+pub fn ea_text(bytes: [u8]) -> str {
+    if bytes.len() < 2 || bytes[0] != 0xff || bytes[1] != 0xfe { return std.text.from_utf8_lossy(bytes) }
+    let out: Vec<u8> = []
+    let i: u64 = 2
+    while i + 1 < bytes.len() {
+        let c = bytes[i].to_u32() | bytes[i + 1].to_u32() << 8
+        i += 2
+        if c < 0x80 { out.push(c.to_u8()) }
+        else if c < 0x800 {
+            out.push((0xc0 | c >> 6).to_u8())
+            out.push((0x80 | c & 63).to_u8())
+        } else {
+            out.push((0xe0 | c >> 12).to_u8())
+            out.push((0x80 | c >> 6 & 63).to_u8())
+            out.push((0x80 | c & 63).to_u8())
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+@derive(Eq, Show)
+priv struct Tag { attrs: str, body: str }
+
+/// Every `<name ...>body</name>` in order. These files never nest a tag in itself.
+priv fn tags(xml: str, name: str) -> Vec<Tag> {
+    let out: Vec<Tag> = []
+    for part in xml.split("<$name") {
+        // The text before the first tag has no closing tag, and `<gameTitles` isn't `<gameTitle`.
+        if !part.starts_with(">") && !part.starts_with(" ") { continue }
+        let open = part.find(">") ?? continue
+        let close = part.find("</$name>") ?? continue
+        if close > open { out.push(Tag { attrs: part[..open].clone(), body: part[open + 1..close].trim() }) }
+    }
+    out
+}
+
+/// The English name, or else the first one.
+priv fn ea_title(list: Vec<Tag>) -> str {
+    for t in list { if t.attrs.contains("en_US") && !t.body.is_empty() { return t.body.clone() } }
+    if list.is_empty() { "" } else { list[0].body.clone() }
+}
+
+/// Only characters that EA's ids use, so that nothing else can be added to the link.
+priv fn plain_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for ch in id.chars() {
+        if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-' || ch == '.' || ch == ':') { return false }
+    }
+    true
+}
+
+/// The game's own program, for its icon: `[registry value]Game.exe`, inside `dir`.
+priv fn ea_program(xml: str, dir: str) -> str {
+    for l in tags(xml, "launcher") {
+        if l.body.contains("<trial>1</trial>") { continue }
+        for f in tags(l.body, "filePath") {
+            let at = f.body.find("]") ?? continue
+            let file = f.body[at + 1..].clone().replace("\\", "/")
+            if file.ends_with(".exe") && !file.contains("..") && !file.contains(":") { return "$dir/$file" }
+        }
+    }
+    ""
+}
+
+/// The game that `xml`, an `installerdata.xml`, describes. `.None` when EA gave it no id.
+pub fn ea_game(xml: str, dir: str) -> Option<Game> {
+    let ids: Vec<str> = []
+    for t in tags(xml, "contentID") {
+        if plain_id(t.body) && !ids.any({ have => have == t.body }) { ids.push(t.body.clone()) }
+    }
+    if ids.is_empty() { return .None }
+    let name = ea_title(tags(xml, "gameTitle"))
+    if name.is_empty() {
+        // How games from Origin's time write it.
+        for l in tags(xml, "localeInfo") {
+            if name.is_empty() || l.attrs.contains("en_US") { for t in tags(l.body, "title") { name = t.body.clone() } }
+        }
+    }
+    name = unescape_html(name).replace("™", "").replace("®", "").replace("©", "").trim()
+    if name.is_empty() { name = std.path.file_name_in(.Windows, dir) ?? ids[0].clone() }
+    .Some(Game {
+        key: "ea:${ids[0]}"
+        source: .Ea
+        id: ids[0].clone()
+        name: move name
+        dir: dir.clone()
+        // The EA app picks the one that this account owns.
+        launch: .Uri("origin2://game/launch?offerIds=${std.text.join(ids, ",")}")
+        icon: ea_program(xml, dir)
+    })
+}
+
+/// `dirs` are the folders where a game may be. EA games bought on Steam or Epic have the same
+/// file but start from there, so folders in `have` are left out.
+pub fn ea_scan(dirs: Vec<str>, have: Vec<Game>) -> Vec<Game> needs { std.sys.Fs } {
+    let games: Vec<Game> = []
+    let seen: Vec<str> = []
+    for g in have { if !g.dir.is_empty() { seen.push(folder_key(g.dir)) } }
+    for d in dirs {
+        let key = folder_key(d)
+        if key.is_empty() || key.contains("/steamapps/") || seen.any({ k => k == key }) { continue }
+        seen.push(move key)
+        let dir = d.replace("\\", "/")
+        while dir.ends_with("/") { dir = dir[..dir.len() - 1].clone() }
+        let bytes = std.sys.Fs.read("$dir/__Installer/installerdata.xml") ?? []
+        if bytes.is_empty() { continue }
+        if ea_game(ea_text(bytes), dir) is .Some(g) {
+            if !games.any({ other => other.key == g.key }) { games.push(g.clone()) }
+        }
+    }
+    games
+}
+
+/// Every folder in `dir`.
+pub fn folders_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] { if e.kind is .Dir { out.push("$dir/${e.name}") } }
+    out
+}

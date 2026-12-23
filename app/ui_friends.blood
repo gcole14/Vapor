@@ -1,0 +1,294 @@
+/// Messages: friends on the left, and Steam's own chat on the right.
+namespace vapor
+
+pub const MOST_PEOPLE: u64 = 100
+
+/// Whether there is a friends list to show.
+fn friends_ready(s: State) -> bool { s.signed_in() && s.has_key() && s.friends_load == .Ready }
+
+/// What stands in the way of showing friends, and what to do about it.
+fn friends_gate(s: State, mut v: ui.View<Msg>) {
+    v.col("gate", ui.Box { gap: 16.0, max_w: 460.0 }) { mut v =>
+        if !s.signed_in() {
+            prose(mut v, "why", "Sign in to see what your friends are playing, join their games and invite them to yours.", 15.0, DIM)
+            sign_in_button(s, mut v)
+            return
+        }
+        if !s.has_key() {
+            prose(mut v, "why", "One more step: Steam only shares friends lists with a Web API key. Yours is free and stays on this PC.", 15.0, DIM)
+            v.row("do", ui.Box {}) { mut v => btn(mut v, "key", "", "Add your key", .Primary, .OpenSection { section: .Privacy }) }
+            return
+        }
+        match s.friends_load.clone() {
+            .Failed { why } => {
+                prose(mut v, "why", why, 15.0, DIM)
+                v.row("do", ui.Box {}) { mut v => btn(mut v, "retry", I_REFRESH, "Try again", .Plain, .RefreshFriends) }
+            }
+            _ => words(mut v, "wait", "Loading friends…", 15.0, REGULAR, DIM)
+        }
+    }
+}
+
+fn sign_in_button(s: State, mut v: ui.View<Msg>) {
+    v.col("sign", ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
+        match s.auth.clone() {
+            .Off => btn(mut v, "in", "", "Sign in with Steam", .Primary, .SignIn)
+            .Waiting { port: _, nonce: _ } => {
+                words(mut v, "wait", "Finish signing in in your browser", 15.0, REGULAR, TEXT)
+                btn(mut v, "cancel", "", "Cancel", .Plain, .CancelSignIn)
+            }
+            .Checking => words(mut v, "wait", "Checking with Steam…", 15.0, REGULAR, TEXT)
+        }
+    }
+}
+
+/// What a friend is up to, such as "Playing Helldivers 2".
+fn doing(s: State, f: Friend) -> str {
+    if f.playing() { return "Playing ${f.game}" }
+    if f.online() || f.seen_at == 0 { return presence(f.state) }
+    "Offline · Last online ${ago_short(s.now, f.seen_at)}"
+}
+
+/// Steam's persona states.
+fn presence(state: u64) -> str {
+    match state {
+        0 => "Offline"
+        2 => "Busy"
+        3 => "Away"
+        4 => "Asleep"
+        5 => "Looking to trade"
+        6 => "Looking to play"
+        _ => "Online"
+    }
+}
+
+pub fn messages_open(s: State) -> bool { s.page == .Friends && s.open_game.is_empty() }
+
+priv const HEAD: f32 = 96.0
+priv const CARD_H: f32 = 132.0
+
+fn people_w(full: f32) -> f32 { std.f32.floor(std.num.max(std.num.min(full * 0.29, 420.0), 280.0)) }
+
+/// The friend whose chat is open, unless something else has the panel.
+fn chat_friend(s: State) -> Option<Friend> { if s.people == .Groups || s.chat == .SignIn { .None } else { find_friend(s, s.picked) } }
+
+/// A game to join gets a card above the chat when the window is tall enough for both.
+fn has_card(f: Friend, tall: f32) -> bool { f.joinable() && tall >= 680.0 }
+
+/// How far the hole for Steam's chat is from the left and the top of the window. It runs to the
+/// other two sides. `None` when the chat isn't on show.
+pub fn chat_hole(s: State, full: f32, tall: f32) -> Option<(f32, f32)> {
+    if !messages_open(s) || !friends_ready(s) || s.chat != .Ready && s.chat != .SignIn { return .None }
+    let left = people_w(full) + 1.0
+    if chat_friend(s) is .Some(f) { return .Some((left, BAR + HEAD + if has_card(f, tall) { CARD_H + 32.0 } else { 0.0 })) }
+    if s.chat == .SignIn || s.people == .Groups { .Some((left, BAR + HEAD)) } else { .None }
+}
+
+fn messages_page(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
+    if !friends_ready(s) {
+        v.col("gated", ui.Box { h: .Fill, gap: 24.0, pad: ui.Insets.xy(SIDE, 34.0) }) { mut v =>
+            words(mut v, "t", "Messages", 40.0, DISPLAY, TEXT)
+            friends_gate(s, mut v)
+        }
+        return
+    }
+    let side = people_w(full)
+    v.row("messages", ui.Box { h: .Fill }) { mut v =>
+        people_list(s, mut v, side, tall)
+        upright(mut v, "split", tall)
+        chat_panel(s, mut v, full - side - 1.0, tall)
+    }
+}
+
+// ------------------------------------------------------------------------------------- the list
+
+fn people_list(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let inner = w - 48.0
+    v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.col("top", ui.Box { gap: 20.0, pad: ui.Insets { left: 24.0, top: 24.0, right: 24.0, bottom: 14.0 } }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed(44.0), align: .Center }) { mut v =>
+                words(mut v, "t", "Messages", if w >= 330.0 { 36.0 } else { 30.0 }, DISPLAY, TEXT)
+                v.space()
+                icon_btn(mut v, "add", I_ADD_FRIEND, "Add friend", .Quiet, 44.0, .AddFriend)
+            }
+            search_box(mut v, "find", "Search friends", s.friend_find, inner, 42.0, .None) { move t => .FriendFind { text: move t } }
+            v.row("tabs", ui.Box { gap: if w >= 330.0 { 4.0 } else { 0.0 } }) { mut v => for which in PEOPLE { people_tab(s, mut v, which, w >= 330.0) } }
+        }
+        if s.people == .Groups {
+            v.col("groups", ui.Box { pad: ui.Insets.xy(24.0, 10.0), gap: 8.0 }) { mut v =>
+                prose(mut v, "p", "Steam keeps your group chats in its own list. It's open on the right.", 15.0, DIM)
+            }
+            return
+        }
+        let want = std.text.lower(s.friend_find.trim())
+        let ids: Vec<u64> = []
+        for up in [true, false] {
+            for i in 0..s.friends.len() {
+                let f = s.friends[i]
+                if f.online() != up || s.people == .Unread && !s.unread.contains(f.id) { continue }
+                if want.is_empty() || std.text.lower(f.name).contains(want) { ids.push(i) }
+            }
+        }
+        if ids.is_empty() {
+            v.col("none", ui.Box { pad: ui.Insets.xy(24.0, 10.0) }) { mut v =>
+                prose(mut v, "p", if !want.is_empty() { "No friend has that name." } else if s.people == .Unread { "Nothing unread." } else { "Your Steam friends list is empty. Use the button above to find people." }, 15.0, DIM)
+            }
+            return
+        }
+        v.scroll("scroll", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+            for n in 0..std.num.min(ids.len(), MOST_PEOPLE) { friend_row(s, mut v, ids[n], w - 24.0) }
+        }
+    }
+}
+
+fn people_tab(s: State, mut v: ui.View<Msg>, which: People, roomy: bool) {
+    let here = s.people == which
+    let count = if which == .Unread { s.unread.len() } else { 0 }
+    let label = if count > 0 { "Unread ($count)" } else { which.label() }
+    let st = v.style(ui.Style { hover_opacity: .Some(0.75) })
+    let mark = v.style(ui.Style { bg: .Some(tone(CYAN)), radius: 1.5 })
+    let pt: f32 = if roomy { 16.0 } else { 15.0 }
+    let w = v.measure_text(label, ui.Font.sized(pt, SEMI)) + if roomy { 32.0 } else { 20.0 }
+    v.col(which.label(), ui.Box { w: .Fixed(w), h: .Fixed(38.0), align: .Center, justify: .End, gap: 11.0, style: st }) { mut v =>
+        v.on_click(.ShowPeople { which })
+        words(mut v, "t", label, pt, if here { SEMI } else { REGULAR }, TEXT)
+        if here { v.rect("mark", ui.Box { h: .Fixed(3.0), style: mark }) } else { v.spacer("mark", .Fill, .Fixed(3.0)) }
+    }
+}
+
+fn friend_row(s: State, mut v: ui.View<Msg>, ix: u64, w: f32) {
+    let f = s.friends[ix]
+    let here = s.picked == f.id && s.people != .Groups
+    let fresh = s.unread.contains(f.id)
+    let st = v.style(ui.Style { bg: .Some(fade(PICKED, if here { 1.0 } else { 0.0 })), hover_bg: .Some(tone(if here { PICKED } else { RAISED })), radius: 12.0, pad: ui.Insets.xy(14.0, 0.0) })
+    let when = if !f.online() && f.seen_at > 0 { ago_short(s.now, f.seen_at) } else { "" }
+    let side = if when.is_empty() { 0.0 } else { v.measure_text(when, ui.Font.sized(13.0, REGULAR)) + 12.0 }
+    let room = w - 54.0 - 18.0 - 28.0
+    v.row_ix(ix, ui.Box { w: .Fixed(w), h: .Fixed(74.0), gap: 18.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.PickFriend { id: f.id.clone() })
+        face(s, mut v, "face", f.avatar, f.name, 54.0, .Some(state_dot(f)), if here { PICKED } else { BASE })
+        v.col("words", ui.Box { w: .Fixed(room), gap: 5.0 }) { mut v =>
+            v.row("top", ui.Box { w: .Fixed(room), align: .Center }) { mut v =>
+                line(mut v, "name", f.name, room - side, 17.0, SEMI, TEXT)
+                v.space()
+                if !when.is_empty() { words(mut v, "when", when, 13.0, REGULAR, DIM) }
+            }
+            v.row("under", ui.Box { w: .Fixed(room), align: .Center }) { mut v =>
+                line(mut v, "now", if fresh { "Sent you a message" } else if f.playing() { "Playing ${f.game}" } else { presence(f.state) }, room - 24.0, 15.0, if fresh { MEDIUM } else { REGULAR }, if fresh { TEXT } else { DIM })
+                v.space()
+                if fresh { v.rect("dot", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: v.style(ui.Style { bg: .Some(tone(0xFF453A)), radius: 6.0 }) }) }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------- the chat
+
+fn chat_panel(s: State, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let who = chat_friend(s)
+    v.col("chat", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        if s.chat == .SignIn {
+            plain_head(mut v, w, "Sign in to Steam chat", "Use Steam's own page below. Vapor never sees your password.")
+            return
+        }
+        if who is .Some(f) {
+            chat_head(s, mut v, f, w, !has_card(f, h + BAR))
+            if has_card(f, h + BAR) {
+                v.row("game", ui.Box { pad: ui.Insets.xy(26.0, 16.0) }) { mut v => now_card(s, mut v, f, std.num.min(w - 52.0, 640.0)) }
+            }
+        } else if s.people == .Groups { plain_head(mut v, w, "Group chats", "Pick a group in Steam's list below.") }
+        if s.chat == .Ready && (who is .Some(_) || s.people == .Groups) { return }
+        v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0, pad: ui.Insets.all(40.0) }) { mut v => chat_trouble(s, mut v) }
+    }
+}
+
+/// What to show where the chat would be.
+fn chat_trouble(s: State, mut v: ui.View<Msg>) {
+    match s.chat {
+        .NoRuntime => {
+            words(mut v, "t", "The chat needs Microsoft Edge WebView2", 20.0, SEMI, TEXT)
+            words(mut v, "w", "Install it from Microsoft, then try again.", 15.0, REGULAR, DIM)
+            v.row("do", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+                btn(mut v, "get", I_LINK, "Get WebView2", .Primary, .OpenPage { url: "https://developer.microsoft.com/microsoft-edge/webview2/" })
+                btn(mut v, "again", I_REFRESH, "Try again", .Plain, .ReloadChat)
+            }
+        }
+        .Failed => {
+            words(mut v, "t", "Steam chat didn't load", 20.0, SEMI, TEXT)
+            words(mut v, "w", "Check your connection, then try again.", 15.0, REGULAR, DIM)
+            btn(mut v, "again", I_REFRESH, "Try again", .Primary, .ReloadChat)
+        }
+        .Ready => {
+            sym(mut v, "i", I_CHAT, 44.0, FAINT)
+            words(mut v, "t", "Pick a friend to start chatting", 18.0, SEMI, DIM)
+        }
+        _ => words(mut v, "t", "Opening Steam chat…", 16.0, REGULAR, DIM)
+    }
+}
+
+fn plain_head(mut v: ui.View<Msg>, w: f32, name: str, about: str) {
+    v.col("head", ui.Box { h: .Fixed(HEAD) }) { mut v =>
+        v.col("words", ui.Box { h: .Fixed(HEAD - 1.0), justify: .Center, gap: 5.0, pad: ui.Insets.xy(26.0, 0.0) }) { mut v =>
+            line(mut v, "name", name, w - 52.0, 23.0, SEMI, TEXT)
+            line(mut v, "about", about, w - 52.0, 15.0, REGULAR, DIM)
+        }
+        rule(mut v, "line")
+    }
+}
+
+fn chat_head(s: State, mut v: ui.View<Msg>, f: Friend, w: f32, join: bool) {
+    let snug = w < 640.0
+    let room = w - if !join || !f.joinable() { 295.0 } else if snug { 350.0 } else { 440.0 }
+    v.col("head", ui.Box { h: .Fixed(HEAD) }) { mut v =>
+        v.row("row", ui.Box { h: .Fixed(HEAD - 1.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(26.0, 0.0) }) { mut v =>
+            face(s, mut v, "face", f.avatar, f.name, 58.0, .Some(state_dot(f)), BASE)
+            v.spacer("gap", .Fixed(14.0), .Fixed(1.0))
+            v.col("words", ui.Box { w: .Fixed(room), gap: 4.0 }) { mut v =>
+                line(mut v, "name", f.name, room, 23.0, SEMI, TEXT)
+                line(mut v, "now", doing(s, f), room, 15.0, REGULAR, DIM)
+            }
+            v.space()
+            if join && f.joinable() && snug { icon_btn(mut v, "join", I_PAD, "Join ${f.name}'s game", .Primary, 44.0, .Join { id: f.id.clone() }) }
+            else if join && f.joinable() { btn_h(mut v, "join", I_PAD, "Join game", .Primary, 40.0, .Join { id: f.id.clone() }) }
+            icon_btn(mut v, "ask", I_SEND, "Invite ${f.name}", .Quiet, 44.0, .Invite { id: f.id.clone() })
+            icon_btn(mut v, "out", I_LINK, "Open this chat in Steam", .Quiet, 44.0, .ChatInSteam { id: f.id.clone() })
+            v.col("more", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .End, gap: 6.0 }) { mut v =>
+                icon_btn(mut v, "shut", I_MORE, "More", .Quiet, 44.0, .Menu { which: .Friend })
+                if s.menu == .Friend {
+                    menu_panel(mut v, "open", 220.0) { mut v =>
+                        menu_row(mut v, "who", I_PEOPLE, "Steam profile", "", false, 220.0, .Profile { id: f.id.clone() })
+                        menu_row(mut v, "again", I_REFRESH, "Reload chat", "", false, 220.0, .ReloadChat)
+                        menu_row(mut v, "leave", I_CLOSE, "Sign out of chat", "", false, 220.0, .LeaveChat)
+                    }
+                }
+            }
+        }
+        rule(mut v, "line")
+    }
+}
+
+/// The game a friend can be joined in.
+fn now_card(s: State, mut v: ui.View<Msg>, f: Friend, w: f32) {
+    let st = v.style(ui.Style { bg: .Some(tone(0x14171C)), radius: 14.0, border_w: 1.0, border: .Some(tone(RIM)), clip_children: true })
+    // A narrow window has no room for the picture.
+    let pic: f32 = if w < 480.0 { 0.0 } else { std.f32.floor(w * 0.42) }
+    let side = w - pic - 2.0
+    v.row("now", ui.Box { w: .Fixed(w), h: .Fixed(CARD_H), style: st }) { mut v =>
+        if pic > 0.0 {
+            if s.item(std.text.parse_u64(f.app) ?? 0) is .Some(i) { item_art(s, mut v, "art", i, pic, CARD_H, 0.0) } else { no_art(mut v, "art", pic, CARD_H, 0.0) }
+        }
+        v.col("words", ui.Box { w: .Fixed(side), h: .Fixed(CARD_H - 2.0), justify: .Center, gap: 14.0, pad: ui.Insets.xy(22.0, 0.0) }) { mut v =>
+            line(mut v, "name", f.game, side - 44.0, 21.0, SEMI, TEXT)
+            wide_btn(mut v, "join", I_PAD, "Join game", side - 44.0, .Join { id: f.id.clone() })
+        }
+    }
+}
+
+fn wide_btn(mut v: ui.View<Msg>, key: str, glyph: str, label: str, w: f32, msg: Msg) {
+    let st = btn_style(mut v, .Primary, 9.0, ui.Insets.all(0.0))
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(43.0), gap: 11.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        sym(mut v, "i", glyph, 18.0, tone_ink(.Primary))
+        words(mut v, "t", label, 15.0, SEMI, tone_ink(.Primary))
+    }
+}

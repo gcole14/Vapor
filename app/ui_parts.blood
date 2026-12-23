@@ -1,0 +1,426 @@
+/// Colours, type and the small pieces every page is built from.
+namespace vapor
+
+pub const BASE: u32 = 0x08090C
+priv const CARD: u32 = 0x101216
+priv const RAISED: u32 = 0x1A1D22
+priv const PICKED: u32 = 0x262A31
+priv const LINE: u32 = 0x2A2D33
+priv const RIM: u32 = 0x43474F
+priv const TEXT: u32 = 0xF4F6F8
+priv const DIM: u32 = 0xA9AFB8
+priv const FAINT: u32 = 0x7B818B
+priv const CYAN: u32 = 0x8EEBFC
+priv const GREEN: u32 = 0x2BE02B
+priv const AMBER: u32 = 0xF5B95F
+
+/// Inter, in the order `vapor_font` hands the files over, and what stands in for it.
+pub const FACES: [u8; 5] = [16u8, 17u8, 18u8, 19u8, 20u8]
+pub const FALLBACKS: [str; 5] = ["Segoe UI", "Segoe UI", "Segoe UI Semibold", "Segoe UI Semibold", "Segoe UI Semibold"]
+priv const REGULAR: u8 = 16
+priv const MEDIUM: u8 = 17
+priv const SEMI: u8 = 18
+priv const BOLD: u8 = 19
+priv const DISPLAY: u8 = 20
+/// Windows' own icon font.
+pub const ICONS: u8 = 21
+
+// Its glyphs, by what they mean here.
+priv const I_HOME: str = "\u{E80F}"
+priv const I_LIBRARY: str = "\u{E736}"
+priv const I_DOWNLOAD: str = "\u{E896}"
+priv const I_PEOPLE: str = "\u{E716}"
+priv const I_DISK: str = "\u{EDA2}"
+priv const I_GEAR: str = "\u{E713}"
+priv const I_DOWN: str = "\u{E70D}"
+priv const I_RIGHT: str = "\u{E76C}"
+priv const I_BACK: str = "\u{E72B}"
+priv const I_PLAY: str = "\u{F5B0}"
+priv const I_MORE: str = "\u{E712}"
+priv const I_HEART: str = "\u{EB51}"
+priv const I_HEARTED: str = "\u{EB52}"
+priv const I_CLOCK: str = "\u{E121}"
+priv const I_CLOUD: str = "\u{E753}"
+priv const I_SEARCH: str = "\u{E721}"
+priv const I_FILTER: str = "\u{E9E9}"
+priv const I_SORT: str = "\u{E8CB}"
+priv const I_GRID: str = "\u{F0E2}"
+priv const I_LIST: str = "\u{E700}"
+priv const I_FOLDER: str = "\u{E8B7}"
+priv const I_PAD: str = "\u{E7FC}"
+priv const I_CHAT: str = "\u{E90A}"
+priv const I_SEND: str = "\u{E724}"
+priv const I_CHECK: str = "\u{E73E}"
+priv const I_DONE: str = "\u{E930}"
+priv const I_CLOSE: str = "\u{E711}"
+priv const I_BELL: str = "\u{EA8F}"
+priv const I_SHIELD: str = "\u{EA18}"
+priv const I_INFO: str = "\u{E946}"
+priv const I_SCREEN: str = "\u{E7F4}"
+priv const I_ADD_FRIEND: str = "\u{E8FA}"
+priv const I_REFRESH: str = "\u{E72C}"
+priv const I_LINK: str = "\u{E8A7}"
+priv const I_TRASH: str = "\u{E74D}"
+priv const I_PLUS: str = "\u{E710}"
+/// Drawn by hand, because the font has no compass.
+priv const I_COMPASS: str = "compass"
+
+fn tone(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+fn fade(rgb: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(rgb, alpha) }
+
+fn ink(mut v: ui.View<Msg>, pt: f32, face: u8, rgb: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(tone(rgb)) })
+}
+
+fn words(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, rgb: u32) {
+    let st = ink(mut v, pt, face, rgb)
+    v.text(key, text, st)
+}
+
+/// Wrapping text.
+fn prose(mut v: ui.View<Msg>, key: str, text: str, pt: f32, rgb: u32) {
+    let st = ink(mut v, pt, REGULAR, rgb)
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+/// One line of text, cut with an ellipsis when it is wider than `width`.
+fn line(mut v: ui.View<Msg>, key: str, text: str, width: f32, pt: f32, face: u8, rgb: u32) {
+    let font = ui.Font.sized(pt, face)
+    let st = ink(mut v, pt, face, rgb)
+    if v.measure_text(text, font) <= width {
+        v.text(key, text, st)
+        return
+    }
+    // Halve the range until the longest start that fits is found.
+    let low: u64 = 0
+    let high = text.len()
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        while mid > low && !text.is_char_boundary(mid) { mid -= 1 }
+        if mid == low { break }
+        let head = text[..mid]
+        if v.measure_text("${head.trim()}…", font) <= width { low = mid } else { high = mid }
+    }
+    let head = text[..low]
+    v.text(key, "${head.trim()}…", st)
+}
+
+/// An icon centred in a square a little larger than itself.
+fn sym(mut v: ui.View<Msg>, key: str, glyph: str, pt: f32, rgb: u32) {
+    if glyph == I_COMPASS {
+        compass(mut v, key, pt, rgb)
+        return
+    }
+    let st = v.style(ui.Style { font: ui.Font.aligned(pt, ICONS, .Center), text_align: .Some(.Center), color: .Some(tone(rgb)) })
+    v.text_box(key, glyph, .Fixed(pt + 4.0), .Hug, st)
+}
+
+fn compass(mut v: ui.View<Msg>, key: str, pt: f32, rgb: u32) {
+    let c = (pt + 4.0) / 2.0
+    let r = pt * 0.46
+    v.canvas_static(key, ui.Size { w: pt + 4.0, h: pt + 4.0 }) { mut g =>
+        let st = ui.canvas.StrokeStyle { width: 1.4, ink: tone(rgb), caps: 1 }
+        g.arc(ui.canvas.Pt.new(c, c), r, 0.0, 6.2832, st)
+        let far = r * 0.48
+        let near = r * 0.16
+        let a = ui.canvas.Pt.new(c + far, c - far)
+        let b = ui.canvas.Pt.new(c + near, c + near)
+        let d = ui.canvas.Pt.new(c - far, c + far)
+        let e = ui.canvas.Pt.new(c - near, c - near)
+        g.line(a, b, st)
+        g.line(b, d, st)
+        g.line(d, e, st)
+        g.line(e, a, st)
+    }
+}
+
+@derive(Copy, Eq)
+enum Tone {
+    /// Solid cyan: the one thing to do here.
+    Primary
+    /// A dark button with a thin border.
+    Plain
+    /// The same with a cyan border.
+    Bright
+    /// Only words, until the pointer is over it.
+    Quiet
+    /// For something that can't be undone.
+    Danger
+}
+
+fn btn_style(mut v: ui.View<Msg>, kind: Tone, radius: f32, pad: ui.Insets) -> ui.StyleId {
+    let base = ui.Style { radius, pad }
+    v.style(match kind {
+        .Primary => ui.Style { bg: .Some(tone(CYAN)), hover_bg: .Some(tone(0xB4F2FD)), pressed_bg: .Some(tone(0x6FD6EA)), ..base }
+        .Plain => ui.Style { bg: .Some(fade(0x14161A, 0.72)), hover_bg: .Some(tone(PICKED)), pressed_bg: .Some(tone(RAISED)), border_w: 1.0, border: .Some(tone(RIM)), hover_border: .Some(tone(FAINT)), ..base }
+        .Bright => ui.Style { bg: .Some(fade(CYAN, 0.0)), hover_bg: .Some(fade(CYAN, 0.12)), pressed_bg: .Some(fade(CYAN, 0.2)), border_w: 1.0, border: .Some(tone(CYAN)), ..base }
+        .Danger => ui.Style { bg: .Some(tone(0xC93A3F)), hover_bg: .Some(tone(0xDE4C51)), pressed_bg: .Some(tone(0xA92E33)), ..base }
+        .Quiet => ui.Style { bg: .Some(fade(RAISED, 0.0)), hover_bg: .Some(tone(RAISED)), pressed_bg: .Some(tone(PICKED)), ..base }
+    })
+}
+
+fn tone_ink(kind: Tone) -> u32 { if kind == .Primary { 0x05080A } else { TEXT } }
+
+/// A button `h` points tall.
+fn btn_h(mut v: ui.View<Msg>, key: str, glyph: str, label: str, kind: Tone, h: f32, msg: Msg) {
+    let big = h >= 44.0
+    let side: f32 = if big { 26.0 } else if kind == .Quiet { 10.0 } else { 16.0 }
+    let st = btn_style(mut v, kind, if big { 11.0 } else { 9.0 }, ui.Insets.xy(side, 0.0))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(h), gap: if big { 10.0 } else { 8.0 }, align: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        if !glyph.is_empty() { sym(mut v, "icon", glyph, if big { 16.0 } else { 14.0 }, tone_ink(kind)) }
+        words(mut v, "label", label, if big { 16.0 } else { 14.0 }, SEMI, tone_ink(kind))
+    }
+}
+
+fn btn(mut v: ui.View<Msg>, key: str, glyph: str, label: str, kind: Tone, msg: Msg) { btn_h(mut v, key, glyph, label, kind, 38.0, msg) }
+
+/// A square button with only an icon.
+fn icon_btn(mut v: ui.View<Msg>, key: str, glyph: str, label: str, kind: Tone, side: f32, msg: Msg) {
+    let st = btn_style(mut v, kind, if side >= 44.0 { 11.0 } else { 9.0 }, ui.Insets.all(0.0))
+    v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe(0u8, label)
+        sym(mut v, "icon", glyph, if side >= 44.0 { 19.0 } else { 16.0 }, if glyph == I_HEARTED { CYAN } else { tone_ink(kind) })
+    }
+}
+
+/// Words with an arrow, such as "View all >".
+fn more_link(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) {
+    let st = v.style(ui.Style { hover_opacity: .Some(0.7), pad: ui.Insets.xy(4.0, 4.0) })
+    v.row(key, ui.Box { w: .Hug, gap: 6.0, align: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        words(mut v, "t", label, 15.0, REGULAR, TEXT)
+        sym(mut v, "i", I_RIGHT, 11.0, TEXT)
+    }
+}
+
+fn is_ready(s: State, src: str) -> bool { s.art.lookup_str(src) is .Some(.Ready { image: _, w: _, h: _, used: _ }) }
+
+/// Artwork scaled to fill `w` by `h`, with the overflow cut off.
+fn art(mut v: ui.View<Msg>, key: str, s: State, src: str, w: f32, h: f32, radius: f32) {
+    let st = v.style(ui.Style { bg: .Some(tone(RAISED)), radius, clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+        if s.art.lookup_str(src) is .Some(.Ready { image, w: iw, h: ih, used: _ }) {
+            let scale = std.num.max(w / iw, h / ih)
+            v.image("img", ui.Size { w: iw * scale, h: ih * scale }, image)
+        }
+    }
+}
+
+/// The icon and name that stand in for a game without artwork.
+fn stand_in(s: State, mut v: ui.View<Msg>, key: str, g: Game, w: f32, h: f32, radius: f32) {
+    let st = v.style(ui.Style { radius, clip_children: true, gradient: .Some(ui.Gradient { from: tone(0x2B313A), to: tone(0x121419), vertical: true }) })
+    let small = h < 90.0
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, gap: 14.0, style: st }) { mut v =>
+        let icon = icon_src(g.icon)
+        if s.art.lookup_str(icon) is .Some(.Ready { image, w: _, h: _, used: _ }) {
+            let side = std.num.min(h * if small { 0.62 } else { 0.4 }, 96.0)
+            v.image("icon", ui.Size { w: side, h: side }, image)
+        }
+        if !small { line(mut v, "name", g.name, w - 24.0, 16.0, SEMI, TEXT) }
+    }
+}
+
+/// A game's wide art, or its cover, or its icon.
+fn wide_art(s: State, mut v: ui.View<Msg>, key: str, g: Game, w: f32, h: f32, radius: f32) {
+    let wide = wide_of(s, g)
+    if is_ready(s, wide) { art(mut v, key, s, wide, w, h, radius) }
+    else if wide.is_empty() && is_ready(s, g.cover) { art(mut v, key, s, g.cover, w, h, radius) }
+    else { stand_in(s, mut v, key, g, w, h, radius) }
+}
+
+fn item_art(s: State, mut v: ui.View<Msg>, key: str, i: Item, w: f32, h: f32, radius: f32) {
+    let src = if i.wide.is_empty() { i.header } else { i.wide }
+    if is_ready(s, src) { art(mut v, key, s, src, w, h, radius) } else { no_art(mut v, key, w, h, radius) }
+}
+
+/// Stands in for a game that Steam has no picture of, or not yet.
+fn no_art(mut v: ui.View<Msg>, key: str, w: f32, h: f32, radius: f32) {
+    let st = v.style(ui.Style { radius, clip_children: true, gradient: .Some(ui.Gradient { from: tone(0x2B313A), to: tone(0x121419), vertical: true }) })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, style: st }) { mut v => sym(mut v, "i", I_PAD, std.num.min(h * 0.3, 52.0), FAINT) }
+}
+
+/// A round picture with a dot for whether they are online.
+fn face(s: State, mut v: ui.View<Msg>, key: str, src: str, name: str, side: f32, dot: Option<u32>, behind: u32) {
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        if is_ready(s, src) { art(mut v, "img", s, src, side, side, side / 2.0) }
+        else {
+            let st = v.style(ui.Style { bg: .Some(tone(0x333942)), radius: side / 2.0 })
+            v.row("letter", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: st }) { mut v =>
+                words(mut v, "t", std.text.upper(first_letter(name)), side * 0.4, SEMI, TEXT)
+            }
+        }
+        if dot is .Some(rgb) {
+            let size = std.num.max(side * 0.24, 10.0)
+            let ds = v.style(ui.Style { bg: .Some(tone(rgb)), radius: size / 2.0, border_w: 2.0, border: .Some(tone(behind)) })
+            v.col("spot", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .End, justify: .End }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(size), h: .Fixed(size), style: ds })
+            }
+        }
+    }
+}
+
+priv fn first_letter(name: str) -> str {
+    let end: u64 = 1
+    while end < name.len() && !name.is_char_boundary(end) { end += 1 }
+    if name.is_empty() { "?" } else { name[..end].clone() }
+}
+
+fn state_dot(f: Friend) -> u32 {
+    if !f.online() { FAINT } else if f.state == 3 || f.state == 4 { AMBER } else { GREEN }
+}
+
+fn title(mut v: ui.View<Msg>, key: str, text: str) { words(mut v, key, text, 27.0, BOLD, TEXT) }
+
+/// How much is done, from 0 to 1.
+fn meter(mut v: ui.View<Msg>, key: str, w: f32, h: f32, part: f32) {
+    let track = v.style(ui.Style { bg: .Some(tone(0x3A3E45)), radius: h / 2.0 })
+    let fill = v.style(ui.Style { bg: .Some(tone(CYAN)), radius: h / 2.0 })
+    let done = w * std.num.max(std.num.min(part, 1.0), 0.0)
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.rect("track", ui.Box { w: .Fixed(w), h: .Fixed(h), style: track })
+        if done > 0.0 { v.rect("fill", ui.Box { w: .Fixed(std.num.max(done, h)), h: .Fixed(h), style: fill }) }
+    }
+}
+
+fn rule(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(tone(LINE)) })
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: st })
+}
+
+fn upright(mut v: ui.View<Msg>, key: str, h: f32) {
+    let st = v.style(ui.Style { bg: .Some(tone(RIM)) })
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(h), style: st })
+}
+
+fn card_style(mut v: ui.View<Msg>, radius: f32, pad: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(tone(CARD)), radius, border_w: 1.0, border: .Some(tone(LINE)), pad: ui.Insets.all(pad) })
+}
+
+/// A text field with an icon in front.
+@inline
+fn search_box(mut v: ui.View<Msg>, key: str, label: str, value: str, w: f32, h: f32, on_enter: Option<Msg>, send: |move str| -> Msg) {
+    let box = v.style(ui.Style { bg: .Some(tone(0x0E1013)), radius: 9.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets { left: 14.0, top: 0.0, right: 8.0, bottom: 0.0 } })
+    let st = bare_field(mut v, 15.0)
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 10.0, align: .Center, style: box }) { mut v =>
+        sym(mut v, "icon", I_SEARCH, 15.0, DIM)
+        v.field("field", label, value, ui.FieldSpec { w: .Fixed(w - 58.0), h: .Fixed(h - 6.0), style: st }) { move t => send(move t) }
+        if on_enter is .Some(msg) { v.on_key(.Enter, ui.Mods {}, msg.clone()) }
+    }
+}
+
+/// A field with no box of its own.
+fn bare_field(mut v: ui.View<Msg>, pt: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(tone(TEXT)), caret_ink: .Some(tone(CYAN)), font: ui.Font.sized(pt, REGULAR), pad: ui.Insets.xy(0.0, (28.0 - pt) / 3.0) })
+}
+
+/// A message in place of content.
+fn empty_state(mut v: ui.View<Msg>, key: str, title: str, why: str) {
+    v.col(key, ui.Box { gap: 8.0, max_w: 560.0, pad: ui.Insets.xy(0.0, 24.0) }) { mut v =>
+        words(mut v, "t", title, 19.0, SEMI, TEXT)
+        prose(mut v, "w", why, 15.0, DIM)
+    }
+}
+
+// ------------------------------------------------------------------------------------- menus
+
+/// The panel of an open menu. It lies over the page, below whatever is declared before it.
+@inline
+fn menu_panel(mut v: ui.View<Msg>, key: str, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style {
+        overlay: true, blocks_input: false, bg: .Some(tone(0x16181D)), radius: 10.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets.all(6.0)
+        shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.5
+    })
+    v.col(key, ui.Box { w: .Fixed(w), gap: 2.0, style: st }) { mut v => body(mut v) }
+}
+
+fn menu_row(mut v: ui.View<Msg>, key: str, glyph: str, label: str, note: str, on: bool, w: f32, msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(fade(PICKED, if on { 1.0 } else { 0.0 })), hover_bg: .Some(tone(PICKED)), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0) })
+    let room = w - 32.0 - if glyph.is_empty() { 0.0 } else { 30.0 } - if note.is_empty() { 0.0 } else { 40.0 }
+    v.row(key, ui.Box { w: .Fixed(w - 14.0), h: .Fixed(36.0), gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        if !glyph.is_empty() { sym(mut v, "i", glyph, 15.0, DIM) }
+        line(mut v, "t", label, room, 14.0, MEDIUM, TEXT)
+        if !note.is_empty() {
+            v.space()
+            words(mut v, "n", note, 13.0, REGULAR, FAINT)
+        }
+    }
+}
+
+/// A closed list that shows the choice, and opens on a click.
+@inline
+fn chooser(s: State, mut v: ui.View<Msg>, key: str, label: str, which: Menu, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(tone(0x0E1013)), hover_bg: .Some(tone(RAISED)), radius: 8.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets.xy(18.0, 0.0) })
+    // A fixed height keeps the open list from pushing the rows below it down.
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(46.0), gap: 6.0 }) { mut v =>
+        v.row("shut", ui.Box { w: .Fixed(w), h: .Fixed(46.0), align: .Center, style: st }) { mut v =>
+            v.on_click(.Menu { which })
+            words(mut v, "t", label, 16.0, REGULAR, TEXT)
+            v.space()
+            sym(mut v, "i", I_DOWN, 13.0, TEXT)
+        }
+        if s.menu == which { menu_panel(mut v, "open", w) { mut v => body(mut v) } }
+    }
+}
+
+fn toggle(mut v: ui.View<Msg>, key: str, on: bool, msg: Msg) {
+    let track = v.style(ui.Style { bg: .Some(tone(if on { CYAN } else { 0x55585E })), radius: 14.0, pad: ui.Insets.all(4.0) })
+    let knob = v.style(ui.Style { bg: .Some(tone(0xFFFFFF)), radius: 10.0 })
+    v.row(key, ui.Box { w: .Fixed(52.0), h: .Fixed(28.0), align: .Center, justify: if on { .End } else { .Start }, style: track }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_switch(on)
+        v.rect("knob", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: knob })
+    }
+}
+
+// -------------------------------------------------------------------------------------- hero
+
+/// Art across the page that fades into it at the left and the bottom, with `body` on top.
+@inline
+fn hero(s: State, mut v: ui.View<Msg>, key: str, src: str, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    let clip = v.style(ui.Style { clip_children: true })
+    let side = v.style(ui.Style { gradient: .Some(ui.Gradient { from: fade(BASE, 0.96), to: fade(BASE, 0.0), vertical: false }) })
+    let foot = v.style(ui.Style { gradient: .Some(ui.Gradient { from: fade(BASE, 0.0), to: tone(BASE), vertical: true }) })
+    let blank = v.style(ui.Style { gradient: .Some(ui.Gradient { from: tone(0x1B2530), to: tone(0x0C0F14), vertical: false }) })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.stack("back", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }) { mut v =>
+            if s.art.lookup_str(src) is .Some(.Ready { image, w: iw, h: ih, used: _ }) {
+                let scale = std.num.max(w / iw, h / ih)
+                v.image("img", ui.Size { w: iw * scale, h: ih * scale }, image)
+            } else {
+                v.rect("blank", ui.Box { w: .Fixed(w), h: .Fixed(h), style: blank })
+            }
+            v.rect("side", ui.Box { w: .Fixed(w * 0.62), h: .Fixed(h), style: side })
+            v.col("under", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .End }) { mut v =>
+                v.rect("foot", ui.Box { w: .Fixed(w), h: .Fixed(h * 0.45), style: foot })
+            }
+        }
+        body(mut v)
+    }
+}
+
+/// `42h 18m  •  Last played yesterday`
+fn played_line(s: State, mut v: ui.View<Msg>, g: Game, long: bool) {
+    v.row("played", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        if g.minutes > 0 {
+            v.row("time", ui.Box { w: .Hug, gap: 9.0, align: .Center }) { mut v =>
+                sym(mut v, "i", I_CLOCK, 19.0, DIM)
+                words(mut v, "t", "${hours(g.minutes)}${if long { " played" } else { "" }}", 16.0, REGULAR, TEXT)
+            }
+            words(mut v, "dot", "•", 13.0, REGULAR, FAINT)
+        }
+        // Only Steam says when a game was never played.
+        let when = if g.played_at > 0 { "Last played ${s.when(g.played_at)}" } else if g.source == .Steam { "Never played" } else { Source.label(g.source) }
+        words(mut v, "when", when, 16.0, REGULAR, TEXT)
+        if long && g.synced {
+            words(mut v, "dot2", "•", 13.0, REGULAR, FAINT)
+            v.row("cloud", ui.Box { w: .Hug, gap: 9.0, align: .Center }) { mut v =>
+                sym(mut v, "i", I_CLOUD, 20.0, DIM)
+                words(mut v, "t", "Cloud synced", 16.0, REGULAR, TEXT)
+            }
+        }
+    }
+}

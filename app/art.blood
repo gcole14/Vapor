@@ -1,0 +1,184 @@
+/// Which artwork the current page needs, and what state each picture is in.
+namespace vapor
+
+@derive(Copy)
+pub enum Art {
+    Loading
+    Ready { image: ui.ImageId, w: f32, h: f32, used: u64 }
+    Failed
+}
+
+@derive(Copy, Eq, Show)
+pub enum ArtKind {
+    /// Tall library art.
+    Cover
+    /// Art behind a page, as wide as the window.
+    Hero
+    /// Store art and pictures a few hundred points wide.
+    Wide
+    /// One of the player's own screenshots, made small.
+    Shot
+    /// A screenshot as large as it will go.
+    Full
+    /// Faces and icons.
+    Small
+}
+
+/// Undecoded picture bytes. `fresh` ones came from the network and may be kept on disk.
+pub struct RawArt {
+    pub src: str
+    pub kind: ArtKind
+    pub fresh: bool
+    pub bytes: Vec<u8>
+}
+
+pub struct Want {
+    pub src: str
+    pub kind: ArtKind
+}
+
+/// An icon inside a program is asked for as `icon:<path>`.
+pub const ICON_PREFIX: str = "icon:"
+/// The full-size copy of a picture is asked for as `full:<path or link>`.
+pub const FULL_PREFIX: str = "full:"
+/// Vapor's own icon.
+pub const LOGO: str = "icon:self"
+/// The store's shelves show this many games each when they are all open.
+pub const SHELF_SIZE: u64 = 20
+pub const MOST_SHOTS: u64 = 24
+pub const MOST_MEDALS: u64 = 40
+
+pub fn icon_src(path: str) -> str { if path.is_empty() || path.ends_with(".png") { path.clone() } else { "$ICON_PREFIX$path" } }
+
+pub fn full_src(src: str) -> str { "$FULL_PREFIX$src" }
+
+/// Pictures for a game's Media tab: the player's own, or else the store's.
+pub fn media(s: State, g: Game) -> (Vec<str>, bool) {
+    if s.detail.key == g.key && !s.detail.shots.is_empty() { return (s.detail.shots.clone(), true) }
+    if s.item(s.shop(g)) is .Some(i) { return (i.shots.clone(), false) }
+    ([], false)
+}
+
+priv fn want(mut out: Vec<Want>, src: str, kind: ArtKind) {
+    if !src.is_empty() { out.push(Want { src: src.clone(), kind }) }
+}
+
+pub fn shot_src(src: str) -> str { shot_sized(src, "600x338") }
+
+priv fn want_shot(mut out: Vec<Want>, src: str) {
+    let link = shot_src(src)
+    want(mut out, link, if link.starts_with("https://") { .Wide } else { .Shot })
+}
+
+/// Wide art, or what stands in for it.
+priv fn want_wide(mut out: Vec<Want>, s: State, g: Game) {
+    let wide = wide_of(s, g)
+    want(mut out, wide, .Wide)
+    if wide.is_empty() {
+        want(mut out, g.cover, .Cover)
+        if g.cover.is_empty() { want(mut out, icon_src(g.icon), .Small) }
+    }
+}
+
+priv fn want_item(mut out: Vec<Want>, i: Item) { want(mut out, if i.wide.is_empty() { i.header.clone() } else { i.wide.clone() }, .Wide) }
+
+/// The pictures the current page draws, most important first.
+pub fn wanted(s: State) -> Vec<Want> {
+    let out: Vec<Want> = []
+    want(mut out, LOGO, .Small)
+    want(mut out, s.face(), .Small)
+    if !s.zoom.is_empty() { want(mut out, full_src(s.zoom), .Full) }
+    if find_game(s, s.asking) is .Some(i) { want_wide(mut out, s, s.games[i]) }
+    if s.palette {
+        for ix in palette_hits(s) { want_wide(mut out, s, s.games[ix]) }
+    }
+    if find_game(s, s.open_game) is .Some(i) {
+        want_game(mut out, s, s.games[i])
+        return out
+    }
+    match s.page {
+        .Home => {
+            if featured(s) is .Some(i) { want(mut out, hero_of(s, s.games[i]), .Hero) }
+            for ix in recent_games_here(s, 5) { want_wide(mut out, s, s.games[ix]) }
+            let n: u64 = 0
+            for f in s.friends {
+                if f.online() && n < 5 { want(mut out, f.avatar, .Small) }
+                n += 1
+            }
+        }
+        .Library => {
+            if featured(s) is .Some(i) { want(mut out, hero_of(s, s.games[i]), .Hero) }
+            let list = visible(s)
+            for n in 0..std.num.min(list.len(), s.shown) {
+                let g = s.games[list[n]]
+                if s.saved.listed {
+                    want_wide(mut out, s, g)
+                    continue
+                }
+                let cover = cover_of(s, g)
+                want(mut out, cover, .Cover)
+                if cover.is_empty() { want(mut out, icon_src(g.icon), .Small) }
+            }
+        }
+        .Discover => want_store(mut out, s)
+        .Downloads => {
+            for d in s.downloads { if find_game(s, d.key) is .Some(i) { want_wide(mut out, s, s.games[i]) } }
+            for ix in completed(s) { want_wide(mut out, s, s.games[ix]) }
+        }
+        .Friends => {
+            for f in s.friends {
+                if f.id == s.picked {
+                    want(mut out, f.avatar, .Small)
+                    if s.item(std.text.parse_u64(f.app) ?? 0) is .Some(i) { want_item(mut out, i) }
+                }
+            }
+            let n: u64 = 0
+            for f in s.friends {
+                if n < MOST_PEOPLE { want(mut out, f.avatar, .Small) }
+                n += 1
+            }
+        }
+        .Settings => {}
+    }
+    out
+}
+
+priv fn want_game(mut out: Vec<Want>, s: State, g: Game) {
+    want(mut out, hero_of(s, g), .Hero)
+    if g.app() == 0 { want(mut out, icon_src(g.icon), .Small) }
+    let (shots, _) = media(s, g)
+    let most: u64 = if s.tab == .Media { MOST_SHOTS } else if s.tab == .Overview { 3 } else { 0 }
+    for n in 0..std.num.min(shots.len(), most) { want_shot(mut out, shots[n]) }
+    if s.detail.key == g.key {
+        let list = s.detail.medals.list
+        if s.tab == .Achievements { for n in 0..std.num.min(list.len(), MOST_MEDALS) { want(mut out, list[n].icon, .Small) } }
+        else { for n in s.detail.medals.highlights() { want(mut out, list[n].icon, .Small) } }
+    }
+    for f in s.friends { if f.online() { want(mut out, f.avatar, .Small) } }
+}
+
+priv fn want_store(mut out: Vec<Want>, s: State) {
+    if s.offer != 0 {
+        if s.item(s.offer) is .Some(i) {
+            want(mut out, i.hero, .Hero)
+            for n in 0..std.num.min(i.shots.len(), 6) { want_shot(mut out, i.shots[n]) }
+        }
+        return
+    }
+    if !s.results_for.is_empty() {
+        for i in shelf_items(s, s.results, 40) { want_item(mut out, i) }
+        return
+    }
+    if s.open_shelf is .Some(ix) {
+        if ix < s.shelves.len() { for i in shelf_items(s, s.shelves[ix].ids, SHELF_SIZE) { want_item(mut out, i) } }
+        return
+    }
+    let top = slides(s)
+    // The next one too, so that it is ready when its turn comes.
+    if !top.is_empty() {
+        want(mut out, top[s.slide % top.len()].hero, .Hero)
+        want(mut out, top[(s.slide + 1) % top.len()].hero, .Hero)
+    }
+    for i in shelf_items(s, s.saved.kept, 6) { want_item(mut out, i) }
+    for shelf in s.shelves { for i in shelf_items(s, shelf.ids, 6) { want_item(mut out, i) } }
+}

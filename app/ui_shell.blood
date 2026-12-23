@@ -1,0 +1,351 @@
+/// The window: the bar across the top, the current page, and what lies over it.
+namespace vapor
+
+pub const BAR: f32 = 58.0
+/// The gap between a page and the window's sides.
+priv const SIDE: f32 = 40.0
+/// Room under a page for the launcher.
+priv const FOOT: f32 = 104.0
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let full = v.width()
+    let tall = v.height()
+    let hole = chat_hole(s, full, tall)
+    let base = v.style(ui.Style { bg: .Some(fade(BASE, if hole is .Some(_) { 0.0 } else { 1.0 })) })
+    v.key(.Escape, ui.Mods {}, .Back)
+    // The UI package calls Windows' Ctrl key `cmd`.
+    v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Palette)
+    v.stack("root", ui.Box { h: .Fill, style: base }) { mut v =>
+        if hole is .Some((left, top)) { around(mut v, left, top) }
+        // With a menu open, a click anywhere else only closes the menu.
+        if s.menu != .Closed {
+            let glass = v.style(ui.Style { overlay: true, bg: .Some(fade(0x000000, 0.0)) })
+            v.row("glass", ui.Box { h: .Fill, style: glass }) { mut v => v.on_click(.CloseMenu) }
+        }
+        v.col("panes", ui.Box { h: .Fill }) { mut v =>
+            top_bar(s, mut v, full)
+            page_view(s, mut v, full, tall - BAR)
+        }
+        if !messages_open(s) { launcher_bar(s, mut v, full) }
+        if !s.zoom.is_empty() { zoomed(s, mut v, full, tall) }
+        if s.palette { palette(s, mut v, full) }
+        if find_game(s, s.asking) is .Some(i) { removal(s, mut v, s.games[i], full) }
+        if !s.note.is_empty() { toast(s, mut v) }
+    }
+}
+
+/// Paints the page except for the hole that Steam's chat shows through.
+fn around(mut v: ui.View<Msg>, left: f32, top: f32) {
+    let paint = v.style(ui.Style { bg: .Some(tone(BASE)) })
+    v.rect("above", ui.Box { h: .Fixed(top), style: paint })
+    v.rect("beside", ui.Box { w: .Fixed(left), h: .Fill, style: paint })
+}
+
+fn page_view(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
+    if messages_open(s) {
+        messages_page(s, mut v, full, tall)
+        return
+    }
+    let game = find_game(s, s.open_game)
+    // A page keeps its own place, so its key says what it shows.
+    let key = if game is .Some(_) { "game${s.open_game}${s.tab.label()}" }
+        else if s.page == .Discover && s.offer != 0 { "offer${s.offer}" }
+        else if s.page == .Discover && s.open_shelf is .Some(_) { "shelf" }
+        else if s.page == .Settings { "settings${s.section.label()}" }
+        else { s.page.label() }
+    v.scroll(key, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FOOT } }) { mut v =>
+        if game is .Some(i) {
+            game_page(s, mut v, s.games[i], full)
+            return
+        }
+        match s.page {
+            .Home => home_page(s, mut v, full, tall)
+            .Library => library_page(s, mut v, full, tall)
+            .Discover => discover_page(s, mut v, full)
+            .Downloads => downloads_page(s, mut v, full)
+            .Friends => {}
+            .Settings => settings_page(s, mut v, full)
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------ top bar
+
+fn page_icon(p: Page) -> str {
+    match p {
+        .Home => I_HOME
+        .Library => I_LIBRARY
+        .Discover => I_COMPASS
+        .Downloads => I_DOWNLOAD
+        .Friends => I_PEOPLE
+        .Settings => I_GEAR
+    }
+}
+
+/// How wide the pages' names are together.
+fn nav_width(mut v: ui.View<Msg>, full: f32) -> f32 {
+    let w: f32 = if full >= 1180.0 { 120.0 } else { 16.0 }
+    for p in PAGES { w += if full >= 1000.0 { v.measure_text(p.label(), ui.Font.sized(15.0, MEDIUM)) + 54.0 } else { 52.0 } }
+    w
+}
+
+/// What the update button says. `long` when there is room for all of it.
+pub fn update_label(s: State, long: bool) -> str {
+    match s.updating {
+        .No => if long { "Update and restart" } else { "Update" }
+        .Fetching { percent } => if long { "Updating… $percent%" } else { "$percent%" }
+        .Installing => if long { "Restarting…" } else { "…" }
+    }
+}
+
+fn update_button(s: State, mut v: ui.View<Msg>, long: bool) {
+    v.spacer("gap", .Fixed(18.0), .Fixed(1.0))
+    btn_h(mut v, "update", I_REFRESH, update_label(s, long), .Primary, 34.0, .Update)
+}
+
+fn top_bar(s: State, mut v: ui.View<Msg>, full: f32) {
+    let roomy = full >= 1180.0
+    v.stack("bar", ui.Box { h: .Fixed(BAR) }) { mut v =>
+        v.row("ends", ui.Box { h: .Fixed(BAR), align: .Center, pad: ui.Insets.xy(if roomy { SIDE - 6.0 } else { 18.0 }, 0.0) }) { mut v =>
+            // The pages' names sit in the middle, so this is what is left beside the logo.
+            let beside = full / 2.0 - nav_width(mut v, full) / 2.0 - if roomy { SIDE + 26.0 } else { 50.0 }
+            let offer = s.update is .Some(_)
+            v.row("brand", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                logo(s, mut v, 32.0)
+                if full >= 900.0 && (!offer || beside > 220.0) { words(mut v, "name", "Vapor", 23.0, BOLD, TEXT) }
+            }
+            if offer { update_button(s, mut v, beside > 290.0 || full < 900.0 && beside > 222.0) }
+            v.space()
+            disks(s, mut v)
+            nav_item(mut v, "settings", I_GEAR, "", s.page == .Settings, 44.0, .Go { page: .Settings })
+            v.spacer("g1", .Fixed(14.0), .Fixed(1.0))
+            upright(mut v, "split", 26.0)
+            v.spacer("g2", .Fixed(14.0), .Fixed(1.0))
+            account(s, mut v, roomy)
+        }
+        v.row("mid", ui.Box { h: .Fixed(BAR), justify: .Center, gap: if roomy { 30.0 } else { 4.0 } }) { mut v =>
+            for p in PAGES { nav_item(mut v, p.label(), page_icon(p), if full >= 1000.0 { p.label() } else { "" }, s.page == p, 0.0, .Go { page: p }) }
+        }
+    }
+}
+
+/// An icon that shows the room left on each drive while the pointer is on it. A click keeps it open.
+fn disks(s: State, mut v: ui.View<Msg>) {
+    let over = v.hover_within(ui.Id.root().child("root").child("panes").child("bar").child("ends").child("disks"))
+    let w: f32 = 300.0
+    v.col("disks", ui.Box { w: .Fixed(44.0), h: .Fixed(BAR), align: .End }) { mut v =>
+        nav_item(mut v, "icon", I_DISK, "", false, 44.0, .Menu { which: .Disks })
+        if !over && s.menu != .Disks || s.disks.is_empty() { return }
+        menu_panel(mut v, "open", w) { mut v =>
+            v.col("all", ui.Box { gap: 16.0, pad: ui.Insets.all(12.0) }) { mut v => for d in s.disks { disk_row(mut v, d, w - 38.0) } }
+        }
+    }
+}
+
+fn disk_row(mut v: ui.View<Msg>, d: Disk, w: f32) {
+    let left = "${size_text(d.free)} free"
+    let side = v.measure_text(left, ui.Font.sized(14.0, SEMI)) + 12.0
+    v.col(d.letter, ui.Box { w: .Fixed(w), gap: 7.0 }) { mut v =>
+        v.row("top", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
+            line(mut v, "name", if d.name.is_empty() { "Local Disk (${d.letter})" } else { "${d.name} (${d.letter})" }, w - side, 14.0, MEDIUM, TEXT)
+            v.space()
+            words(mut v, "free", left, 14.0, SEMI, if d.low() { 0xFFB454 } else { TEXT })
+        }
+        meter(mut v, "used", w, 5.0, (d.total - std.num.min(d.free, d.total)).to_f32() / d.total.to_f32())
+        words(mut v, "of", "${size_text(d.total)} in total", 12.0, REGULAR, FAINT)
+    }
+}
+
+fn logo(s: State, mut v: ui.View<Msg>, side: f32) {
+    if s.art.lookup_str(LOGO) is .Some(.Ready { image, w: _, h: _, used: _ }) { v.image("logo", ui.Size { w: side, h: side }, image) }
+    else { v.spacer("logo", .Fixed(side), .Fixed(side)) }
+}
+
+fn nav_item(mut v: ui.View<Msg>, key: str, glyph: str, label: str, here: bool, w: f32, msg: Msg) {
+    let st = v.style(ui.Style { hover_opacity: .Some(0.75) })
+    let mark = v.style(ui.Style { bg: .Some(tone(CYAN)), radius: 1.5 })
+    let font = ui.Font.sized(15.0, MEDIUM)
+    let wide = if w > 0.0 { w } else if label.is_empty() { 52.0 } else { v.measure_text(label, font) + 54.0 }
+    v.stack(key, ui.Box { w: .Fixed(wide), h: .Fixed(BAR), style: st }) { mut v =>
+        v.on_click(msg.clone())
+        v.row("face", ui.Box { h: .Fixed(BAR), gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+            sym(mut v, "i", glyph, 20.0, TEXT)
+            if !label.is_empty() { words(mut v, "t", label, 15.0, MEDIUM, TEXT) }
+        }
+        if here {
+            v.col("under", ui.Box { h: .Fixed(BAR), justify: .End }) { mut v => v.rect("mark", ui.Box { h: .Fixed(3.0), style: mark }) }
+        }
+    }
+}
+
+fn account(s: State, mut v: ui.View<Msg>, roomy: bool) {
+    let st = v.style(ui.Style { hover_bg: .Some(tone(RAISED)), bg: .Some(fade(RAISED, 0.0)), radius: 10.0, pad: ui.Insets.xy(8.0, 5.0) })
+    let who = s.who()
+    let dot: Option<u32> = if s.me is .Some(me) { .Some(state_dot(me)) } else { .None }
+    let shown = if who.is_empty() { "Sign in" } else { who.clone() }
+    let word = if roomy { std.num.min(v.measure_text(shown, ui.Font.sized(15.0, MEDIUM)), 150.0) + 12.0 } else { 0.0 }
+    // The open menu is wider, and must not push the bar along.
+    v.col("account", ui.Box { w: .Fixed(word + 85.0), h: .Fixed(50.0), align: .End, gap: 6.0 }) { mut v =>
+        v.row("me", ui.Box { w: .Hug, h: .Fixed(50.0), gap: 12.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Menu { which: .Account })
+            face(s, mut v, "face", s.face(), who, 40.0, dot, BASE)
+            if roomy { line(mut v, "name", shown, 150.0, 15.0, MEDIUM, TEXT) }
+            sym(mut v, "i", I_DOWN, 12.0, TEXT)
+        }
+        if s.menu == .Account {
+            menu_panel(mut v, "menu", 230.0) { mut v =>
+                if s.signed_in() {
+                    menu_row(mut v, "account", I_SHIELD, "Steam account", "", false, 230.0, .OpenSection { section: .Privacy })
+                    menu_row(mut v, "out", I_CLOSE, "Sign out", "", false, 230.0, .SignOut)
+                } else {
+                    menu_row(mut v, "in", I_LINK, "Sign in with Steam", "", false, 230.0, .SignIn)
+                }
+                menu_row(mut v, "settings", I_GEAR, "Settings", "", false, 230.0, .OpenSection { section: .General })
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------------- launcher
+
+/// The launcher opens in place of its bar, so both are this wide.
+fn launcher_w(full: f32) -> f32 { std.num.min(full - 48.0, 600.0) }
+
+/// The bar at the foot of every page that opens the launcher.
+fn launcher_bar(s: State, mut v: ui.View<Msg>, full: f32) {
+    let w = launcher_w(full)
+    let st = v.style(ui.Style {
+        bg: .Some(fade(0x0D0F12, 0.985)), hover_bg: .Some(tone(RAISED)), radius: 23.0, border_w: 1.0, border: .Some(tone(0x6A6E75)), pad: ui.Insets { left: 18.0, top: 0.0, right: 14.0, bottom: 0.0 }
+        shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.45
+    })
+    v.col("launch", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(24.0) }) { mut v =>
+        v.row("pill", ui.Box { w: .Fixed(w), h: .Fixed(46.0), gap: 18.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Palette)
+            logo(s, mut v, 25.0)
+            upright(mut v, "split", 18.0)
+            words(mut v, "t", "Search or launch a game", 15.0, REGULAR, TEXT)
+            v.space()
+            key_cap(mut v, "k", "Ctrl K")
+        }
+    }
+}
+
+fn key_cap(mut v: ui.View<Msg>, key: str, label: str) {
+    let st = v.style(ui.Style { bg: .Some(tone(0x1D2025)), radius: 7.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets.xy(10.0, 5.0) })
+    let w = v.measure_text(label, ui.Font.sized(13.0, MEDIUM)) + 24.0
+    v.row(key, ui.Box { w: .Fixed(w), align: .Center, justify: .Center, style: st }) { mut v => words(mut v, "t", label, 13.0, MEDIUM, TEXT) }
+}
+
+/// Where the launcher's text field is, for giving it the keyboard.
+pub fn palette_field() -> ui.Id { ui.Id.root().child("root").child("palette").child("panel").child("bar").child("find") }
+
+/// The launcher: its field where the bar was, and what it finds above.
+fn palette(s: State, mut v: ui.View<Msg>, full: f32) {
+    let w = launcher_w(full)
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(fade(0x000000, 0.6)) })
+    let panel = v.style(ui.Style {
+        overlay: true, bg: .Some(tone(0x121419)), radius: 23.0, border_w: 1.0, border: .Some(tone(0x6A6E75)), clip_children: true, shadow_blur: 48.0, shadow_dy: 6.0, shadow_alpha: 0.6
+    })
+    let st = bare_field(mut v, 15.0)
+    let hits = palette_hits(s)
+    v.col("palette", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(24.0), style: scrim }) { mut v =>
+        v.on_click(.Back)
+        v.col("panel", ui.Box { w: .Fixed(w), style: panel }) { mut v =>
+            v.on_click(.CloseMenu)
+            v.col("hits", ui.Box { gap: 2.0, pad: ui.Insets.all(10.0) }) { mut v =>
+                for n in 0..hits.len() { hit_row(s, mut v, n, s.games[hits[n]], w - 22.0) }
+                if hits.is_empty() {
+                    let words = if s.games.is_empty() { "Search the Steam store" } else { "Nothing in your library. Search the Steam store instead" }
+                    menu_row(mut v, "store", I_COMPASS, words, "", true, w - 8.0, .PaletteGo { ix: 0 })
+                }
+            }
+            rule(mut v, "line")
+            v.row("bar", ui.Box { h: .Fixed(46.0), gap: 18.0, align: .Center, pad: ui.Insets { left: 18.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+                logo(s, mut v, 25.0)
+                upright(mut v, "split", 18.0)
+                v.field("find", "Search or launch a game", s.palette_find, ui.FieldSpec { w: .Fixed(w - 180.0), h: .Fixed(36.0), style: st }) { move t => .PaletteFind { text: move t } }
+                v.on_key(.Enter, ui.Mods {}, .PaletteGo { ix: s.palette_at })
+                v.on_key(.Escape, ui.Mods {}, .Back)
+                v.on_key(.Down, ui.Mods {}, .PaletteMove { down: true })
+                v.on_key(.Up, ui.Mods {}, .PaletteMove { down: false })
+                v.space()
+                key_cap(mut v, "esc", "Esc")
+            }
+        }
+    }
+}
+
+fn hit_row(s: State, mut v: ui.View<Msg>, n: u64, g: Game, w: f32) {
+    let on = n == s.palette_at
+    let st = v.style(ui.Style { bg: .Some(fade(PICKED, if on { 1.0 } else { 0.0 })), hover_bg: .Some(tone(PICKED)), radius: 9.0, pad: ui.Insets.xy(10.0, 0.0) })
+    v.row_ix(n, ui.Box { w: .Fixed(w), h: .Fixed(54.0), gap: 14.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.PaletteGo { ix: n })
+        wide_art(s, mut v, "art", g, 66.0, 38.0, 5.0)
+        v.col("words", ui.Box { w: .Fixed(w - 262.0), gap: 3.0 }) { mut v =>
+            line(mut v, "name", g.name, w - 262.0, 15.0, SEMI, TEXT)
+            words(mut v, "from", if g.played_at > 0 { "${Source.label(g.source)}  •  Played ${s.when(g.played_at)}" } else { Source.label(g.source) }, 13.0, REGULAR, FAINT)
+        }
+        v.space()
+        if on { key_cap(mut v, "enter", if g.installed { "Enter to play" } else { "Enter to install" }) }
+        else if !g.installed { words(mut v, "note", "Not installed", 13.0, REGULAR, FAINT) }
+    }
+}
+
+// ---------------------------------------------------------------------------------- over it all
+
+fn zoomed(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(fade(0x000000, 0.88)) })
+    let src = full_src(s.zoom)
+    v.col("zoom", ui.Box { h: .Fill, align: .Center, justify: .Center, style: scrim }) { mut v =>
+        v.on_click(.Back)
+        // The window's own keys don't reach past an overlay.
+        v.key(.Escape, ui.Mods {}, .Back)
+        match s.art.lookup_str(src) {
+            .Some(.Ready { image, w: iw, h: ih, used: _ }) => {
+                let scale = std.num.min((full - 80.0) / iw, (tall - 80.0) / ih)
+                v.image("img", ui.Size { w: iw * scale, h: ih * scale }, image)
+            }
+            .Some(.Failed) => words(mut v, "bad", "This picture couldn't be opened.", 16.0, REGULAR, TEXT)
+            _ => words(mut v, "wait", "Loading…", 16.0, REGULAR, DIM)
+        }
+    }
+}
+
+/// Asks before a game is uninstalled.
+fn removal(s: State, mut v: ui.View<Msg>, g: Game, full: f32) {
+    let w = std.num.min(full - 48.0, 520.0)
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(fade(0x000000, 0.66)) })
+    let panel = v.style(ui.Style {
+        overlay: true, bg: .Some(tone(0x16181D)), radius: 16.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets.all(26.0), shadow_blur: 48.0, shadow_dy: 12.0, shadow_alpha: 0.6
+    })
+    let (how, go) = removal_words(g)
+    let inner = w - 54.0
+    v.col("removal", ui.Box { h: .Fill, align: .Center, justify: .Center, style: scrim }) { mut v =>
+        v.on_click(.Back)
+        // The window's own keys don't reach past an overlay.
+        v.key(.Escape, ui.Mods {}, .Back)
+        v.col("panel", ui.Box { w: .Fixed(w), gap: 20.0, style: panel }) { mut v =>
+            v.on_click(.CloseMenu)
+            v.row("game", ui.Box { gap: 18.0, align: .Center }) { mut v =>
+                wide_art(s, mut v, "art", g, 118.0, 66.0, 9.0)
+                v.col("words", ui.Box { w: .Fixed(inner - 136.0), gap: 6.0 }) { mut v =>
+                    line(mut v, "t", "Uninstall ${g.name}?", inner - 136.0, 19.0, SEMI, TEXT)
+                    let size = if g.bytes > 0 { "  •  Frees about ${size_text(g.bytes)}" } else { "" }
+                    line(mut v, "n", "${Source.label(g.source)}$size", inner - 136.0, 14.0, REGULAR, DIM)
+                }
+            }
+            prose(mut v, "how", how, 15.0, DIM)
+            v.row("do", ui.Box { gap: 10.0, justify: .End }) { mut v =>
+                btn_h(mut v, "no", "", "Cancel", .Plain, 40.0, .Back)
+                btn_h(mut v, "yes", if g.by_hand() { I_LINK } else { I_TRASH }, go, if g.by_hand() { .Primary } else { .Danger }, 40.0, .RemoveNow)
+            }
+        }
+    }
+}
+
+fn toast(s: State, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(tone(TEXT)), radius: 10.0, pad: ui.Insets.xy(18.0, 12.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.4, fade_enter: true })
+    v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 86.0 } }) { mut v =>
+        v.row("box", ui.Box { w: .Hug, style: st }) { mut v => words(mut v, "t", s.note, 14.0, SEMI, BASE) }
+    }
+}

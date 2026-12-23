@@ -1,0 +1,159 @@
+/// Reads the Steam store's public JSON. None of it needs an account or a key.
+namespace vapor
+
+pub const STORE: str = "https://store.steampowered.com"
+priv const SHOP_API: str = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json="
+priv const ASSETS: str = "https://shared.akamai.steamstatic.com/store_item_assets/"
+
+/// Steam's lists for the Discover page: what they are called here, and what Steam calls them.
+pub const LISTS: [(str, str); 3] = [("Trending now", "filter=topsellers"), ("On sale", "specials=1&filter=topsellers"), ("Coming soon", "filter=popularcomingsoon")]
+
+/// `country` is a two-letter country code. Category 998 is games, without hardware or add-ons.
+pub fn list_url(country: str, which: str) -> str {
+    "$STORE/search/results/?$which&category1=998&json=1&start=0&count=25&l=english&cc=$country"
+}
+
+pub fn search_url(country: str, term: str) -> str {
+    let s = "$STORE/api/storesearch/?l=english&cc=$country&term="
+    std.enc.push_percent(mut s, term, .Component)
+    s
+}
+
+pub fn tags_url() -> str { "$STORE/tagdata/populartags/english" }
+
+/// Asks about up to `ITEMS_AT_ONCE` games. `country` decides the prices.
+pub fn items_url(country: str, ids: [u64]) -> str {
+    let q = "{\"ids\":["
+    for i in 0..ids.len() {
+        if i > 0 { q.push(",") }
+        q.push("{\"appid\":${ids[i]}}")
+    }
+    q.push("],\"context\":{\"language\":\"english\",\"country_code\":\"$country\"},\"data_request\":{\"include_assets\":true,\"include_release\":true,\"include_tag_count\":4,\"include_screenshots\":true,\"include_basic_info\":true}}")
+    let s = SHOP_API.clone()
+    std.enc.push_percent(mut s, q, .Component)
+    s
+}
+
+pub const ITEMS_AT_ONCE: u64 = 40
+
+/// The app id in a link such as `.../steam/apps/1091500/...`. Bundles and packages have none.
+priv fn app_in(link: str) -> u64 {
+    let at = link.find("/apps/") ?? return 0
+    let rest = link[at + 6..]
+    let end = rest.find("/") ?? rest.len()
+    std.text.parse_u64(rest[..end]) ?? 0
+}
+
+pub fn list_ids(json: [u8]) -> Vec<u64> fails { std.json.Bad } {
+    let out: Vec<u64> = []
+    let items = std.json.Cursor.new(json).field("items")?
+    while items.next_elem()? is .Some(i) {
+        let id = app_in(i.str_or("logo", "")?)
+        if id != 0 && !out.contains(id) { out.push(id) }
+    }
+    out
+}
+
+pub fn search_ids(json: [u8]) -> Vec<u64> fails { std.json.Bad } {
+    let out: Vec<u64> = []
+    let items = std.json.Cursor.new(json).field("items")?
+    while items.next_elem()? is .Some(i) {
+        let id = i.u64_or("id", 0)?
+        if id != 0 && i.str_or("type", "app")? == "app" && !out.contains(id) { out.push(id) }
+    }
+    out
+}
+
+/// A name without its case, spaces and marks, for telling whether two stores mean one game.
+priv fn plain_name(name: str) -> str {
+    let out = ""
+    for ch in std.text.lower(name).chars() { if ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' { out.push_char(ch) } }
+    out
+}
+
+/// The app in some search results that has exactly this name, or 0.
+pub fn same_game(json: [u8], name: str) -> u64 fails { std.json.Bad } {
+    let want = plain_name(name)
+    let items = std.json.Cursor.new(json).field("items")?
+    while items.next_elem()? is .Some(i) {
+        if !want.is_empty() && plain_name(i.str_or("name", "")?) == want { return i.u64_or("id", 0)? }
+    }
+    0
+}
+
+pub fn tag_names(json: [u8]) -> std.Map<u64, str> fails { std.json.Bad } {
+    let out = std.Map.new<u64, str>()
+    let list = std.json.Cursor.new(json)
+    while list.next_elem()? is .Some(t) { out.insert(t.u64_or("tagid", 0)?, t.str_or("name", "")?) }
+    out
+}
+
+/// The store writes `&amp;` and friends into plain text.
+pub fn unescape_html(s: str) -> str {
+    s.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&")
+}
+
+priv fn asset(a: std.json.Cursor, format: str, name: str) -> str fails { std.json.Bad } {
+    let file = a.str_or(name, "")?
+    if file.is_empty() || !format.contains("$${FILENAME}") { return "" }
+    "$ASSETS${format.replace("$${FILENAME}", file)}"
+}
+
+priv fn item(i: std.json.Cursor) -> Item fails { std.json.Bad } {
+    let out = Item { id: i.u64_or("appid", 0)?, kind: i.u64_or("type", 0)?, name: unescape_html(i.str_or("name", "")?), free: i.bool_or("is_free", false)? }
+    if i.opt_field("content_descriptorids")? is .Some(list) {
+        while list.next_elem()? is .Some(d) {
+            let n = d.as_u64()?
+            if n == 3 || n == 4 { out.adult = true }
+        }
+    }
+    if i.opt_field("basic_info")? is .Some(b) {
+        out.about = unescape_html(b.str_or("short_description", "")?)
+        if b.opt_field("developers")? is .Some(list) {
+            if list.next_elem()? is .Some(first) { out.maker = unescape_html(first.str_or("name", "")?) }
+        }
+    }
+    if i.opt_field("tags")? is .Some(list) { while list.next_elem()? is .Some(t) { out.tags.push(t.u64_or("tagid", 0)?) } }
+    if i.opt_field("release")? is .Some(r) {
+        out.released = r.u64_or("steam_release_date", 0)?
+        out.coming = r.bool_or("is_coming_soon", false)?
+    }
+    if i.opt_field("best_purchase_option")? is .Some(p) {
+        out.price = p.str_or("formatted_final_price", "")?
+        out.was = p.str_or("formatted_original_price", "")?
+        out.percent_off = p.u64_or("discount_pct", 0)?
+    }
+    if i.opt_field("assets")? is .Some(a) {
+        let format = a.str_or("asset_url_format", "")?
+        out.wide = asset(a, format, "main_capsule")?
+        out.header = asset(a, format, "header")?
+        out.cover = asset(a, format, "library_capsule")?
+        out.hero = asset(a, format, "library_hero")?
+    }
+    if i.opt_field("screenshots")? is .Some(s) {
+        if s.opt_field("all_ages_screenshots")? is .Some(list) {
+            while out.shots.len() < 12 && list.next_elem()? is .Some(shot) {
+                let file = shot.str_or("filename", "")?
+                if !file.is_empty() { out.shots.push("$ASSETS$file") }
+            }
+        }
+    }
+    out
+}
+
+pub fn store_items(json: [u8]) -> Vec<Item> fails { std.json.Bad } {
+    let out: Vec<Item> = []
+    let .Some(list) = std.json.Cursor.new(json).field("response")?.opt_field("store_items")? else { return out }
+    while list.next_elem()? is .Some(i) {
+        if i.u64_or("success", 0)? == 1 && i.u64_or("appid", 0)? != 0 { out.push(item(i)?) }
+    }
+    out
+}
+
+/// A store screenshot at another size, such as `600x338` or `1920x1080`.
+pub fn shot_sized(link: str, size: str) -> str { if link.starts_with(ASSETS) { link.replace(".jpg", ".$size.jpg") } else { link.clone() } }
+
+/// What the price line says. Empty when Steam gives no price.
+pub fn price_text(i: Item) -> str {
+    if i.free { "Free to play" } else if !i.price.is_empty() { i.price.clone() } else if i.coming { "Coming soon" } else { "" }
+}

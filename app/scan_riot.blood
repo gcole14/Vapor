@@ -1,0 +1,93 @@
+/// Finds Riot games from the Riot Client's metadata folder.
+namespace vapor
+
+priv fn riot_name(product: str) -> str {
+    if product == "league_of_legends" { "League of Legends" }
+    else if product == "valorant" { "VALORANT" }
+    else if product == "bacon" { "Legends of Runeterra" }
+    else if product == "teamfighttactics" { "Teamfight Tactics" }
+    else if product == "lion" { "2XKO" }
+    else { product.replace("_", " ") }
+}
+
+priv const CMS: str = "https://cmsassets.rgpub.io/sanity/images/dsfx7636/news_live/"
+priv const SPLASH: str = "https://ddragon.leagueoflegends.com/cdn/img/champion/"
+
+/// Riot's server cuts its pictures to any shape. `at` is where the subject is, in
+/// percent from the left, and has two digits or is 100.
+priv fn cut(link: str, w: u64, h: u64, at: u64) -> str {
+    let x = if at >= 100 { "1" } else { "0.$at" }
+    "$link?w=$w&h=$h&fit=crop&crop=focalpoint&fp-x=$x&fp-y=0.5&fm=jpg"
+}
+
+/// The cover, the wide picture and the backdrop. Riot leaves no artwork on disk, so these are
+/// pictures from its own sites.
+priv fn riot_art(product: str) -> (str, str, str) {
+    if product == "league_of_legends" { return ("${SPLASH}loading/Jinx_0.jpg", "${SPLASH}splash/Jinx_0.jpg", "${SPLASH}splash/Jinx_0.jpg") }
+    if product == "bacon" {
+        let one = "https://playruneterra.com/assets/ccc9b55ec5fec88d1a616e7dec4795282a3aba52/static/image/share-image.jpg"
+        return (one.clone(), one.clone(), one.clone())
+    }
+    if product == "valorant" {
+        let one = "${CMS}9167b57d3c081d04e75abe28387d87a27bb83953-3440x1020.jpg"
+        return (cut(one, 600, 864, 70), cut(one, 616, 353, 70), cut(one, 1920, 620, 100))
+    }
+    if product == "teamfighttactics" {
+        let penguin = "${CMS}5325d547ba29ecab771b35a2c867398f434779fc-3840x1298.jpg"
+        return (cut(penguin, 600, 864, 82), cut("${CMS}d63adacd93e313c1e61bbeb2eb37d8c4ca85848d-1920x1080.jpg", 616, 353, 50), cut(penguin, 1920, 620, 50))
+    }
+    if product == "lion" {
+        let one = "${CMS}0d8da14d9cc0c69376e8fb42cc6344276bf937ad-1200x600.jpg"
+        return (cut(one, 600, 864, 65), cut(one, 616, 353, 50), cut("${CMS}4a6402a2eb60053416e2a35b9ad6096aca45fe61-1920x1080.jpg", 1920, 620, 50))
+    }
+    ("", "", "")
+}
+
+/// The value of a top-level `key: "value"` line. Riot's files need no more YAML than that.
+priv fn yaml_value(text: str, key: str) -> str {
+    for line in text.lines() {
+        if line.starts_with("$key:") {
+            let v = line[key.len() + 1..].trim()
+            return v.replace("\"", "")
+        }
+    }
+    ""
+}
+
+/// The Riot Client's program, or "" when none is listed.
+priv fn riot_client(installs: [u8]) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(installs)
+    c.opt_str("rc_live")? ?? (c.opt_str("rc_default")? ?? "")
+}
+
+/// `data` is Riot's folder under ProgramData.
+pub fn riot_scan(data: str) -> Vec<Game> needs { std.sys.Fs } {
+    let games: Vec<Game> = []
+    let installs = std.sys.Fs.read_text("$data/RiotClientInstalls.json") ?? ""
+    let client = riot_client(std.bytes.of_str(installs)) ?? ""
+    if client.is_empty() { return games }
+    for e in std.sys.Fs.list("$data/Metadata") ?? [] {
+        let parts = e.name.split(".")
+        if parts.len() != 2 { continue }
+        let base = "$data/Metadata/${e.name}/${e.name}"
+        let dir = yaml_value(std.sys.Fs.read_text("$base.product_settings.yaml") ?? "", "product_install_full_path")
+        // Riot keeps metadata for games that were removed or only offered.
+        if dir.is_empty() || !(std.sys.Fs.exists(dir) ?? false) { continue }
+        let name = riot_name(parts[0])
+        if parts[1] != "live" { name.push(" (${std.text.upper(parts[1])})") }
+        let (cover, wide, hero) = riot_art(parts[0])
+        games.push(Game {
+            key: "riot:${e.name}"
+            source: .Riot
+            id: e.name.clone()
+            name: move name
+            dir: move dir
+            launch: .Exe { path: client.clone(), args: "--launch-product=${parts[0]} --launch-patchline=${parts[1]}" }
+            icon: "$base.ico"
+            cover: move cover
+            wide: move wide
+            hero: move hero
+        })
+    }
+    games
+}

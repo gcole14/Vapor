@@ -1,0 +1,141 @@
+/// Downloads: what Steam is fetching, what waits, and what finished lately.
+namespace vapor
+
+fn downloads_page(s: State, mut v: ui.View<Msg>, full: f32) {
+    let w = full - SIDE * 2.0
+    v.col("body", ui.Box { gap: 20.0, pad: ui.Insets { left: SIDE, top: 28.0, right: SIDE, bottom: 0.0 } }) { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            words(mut v, "t", "Downloads", 42.0, DISPLAY, TEXT)
+            v.space()
+            btn_h(mut v, "steam", I_LINK, "Manage in Steam", .Primary, 46.0, .SteamPage { path: "open/downloads" })
+        }
+        let waiting: Vec<Download> = []
+        let any = false
+        for d in s.downloads {
+            if d.running && !any {
+                any = true
+                active_card(s, mut v, s.moved(d), w)
+            } else {
+                waiting.push(d.clone())
+            }
+        }
+        let done = completed(s)
+        if !any && waiting.is_empty() {
+            empty_state(mut v, "none", "Nothing is downloading", "Games you install or update through Steam show their progress here. The other launchers show theirs in their own apps.")
+        }
+        if !waiting.is_empty() {
+            title(mut v, "next", "Up next")
+            v.col("waiting", ui.Box { gap: 10.0 }) { mut v => for n in 0..waiting.len() { waiting_row(s, mut v, n, waiting[n], w) } }
+        }
+        if !done.is_empty() {
+            title(mut v, "past", "Completed")
+            v.col("done", ui.Box { gap: 10.0 }) { mut v => for n in 0..done.len() { done_row(s, mut v, n, s.games[done[n]], w) } }
+        }
+    }
+}
+
+fn download_art(s: State, mut v: ui.View<Msg>, key: str, w: f32, h: f32) {
+    if find_game(s, key) is .Some(i) { wide_art(s, mut v, "art", s.games[i], w, h, 9.0) } else { v.spacer("art", .Fixed(w), .Fixed(h)) }
+}
+
+fn active_card(s: State, mut v: ui.View<Msg>, d: Download, w: f32) {
+    let st = card_style(mut v, 12.0, 10.0)
+    let roomy = w >= 1080.0
+    let pic: f32 = if roomy { 340.0 } else { 250.0 }
+    let graph: f32 = if roomy { std.num.min(w * 0.23, 360.0) } else { 0.0 }
+    let mid = w - pic - graph - if roomy { 150.0 } else { 80.0 }
+    v.row("active", ui.Box { w: .Fixed(w), align: .Center, style: st }) { mut v =>
+        download_art(s, mut v, d.key, pic, pic * 0.56)
+        v.spacer("g1", .Fixed(32.0), .Fixed(1.0))
+        v.col("words", ui.Box { w: .Fixed(mid), gap: 12.0 }) { mut v =>
+            line(mut v, "name", d.name, mid, 27.0, BOLD, TEXT)
+            words(mut v, "now", if s.speed() > 0 { "Downloading" } else { "Steam is working on this" }, 16.0, REGULAR, DIM)
+            v.row("bar", ui.Box { gap: 18.0, align: .Center }) { mut v =>
+                meter(mut v, "m", mid - 70.0, 9.0, d.done.to_f32() / std.num.max(d.total, 1).to_f32())
+                words(mut v, "p", "${d.percent()}%", 17.0, MEDIUM, TEXT)
+            }
+            v.row("left", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                words(mut v, "size", "${size_text(d.done)} of ${size_text(d.total)}", 16.0, REGULAR, DIM)
+                let left = left_text(d.total - std.num.min(d.done, d.total), s.speed())
+                if !left.is_empty() {
+                    words(mut v, "dot", "•", 13.0, REGULAR, FAINT)
+                    words(mut v, "eta", left, 16.0, REGULAR, DIM)
+                }
+            }
+        }
+        if roomy {
+            v.spacer("g2", .Fixed(28.0), .Fixed(1.0))
+            upright(mut v, "split", 130.0)
+            v.spacer("g3", .Fixed(32.0), .Fixed(1.0))
+            v.col("speed", ui.Box { w: .Fixed(graph), gap: 18.0 }) { mut v =>
+                words(mut v, "t", if s.speeds.is_empty() { "Measuring speed" } else { speed_text(s.speed()) }, 18.0, MEDIUM, TEXT)
+                speed_graph(mut v, s.speeds, graph, 84.0)
+            }
+        }
+    }
+}
+
+priv fn graph_y(speed: u64, top: u64, h: f32) -> f32 { 3.0 + (h - 6.0) * (1.0 - 0.9 * speed.to_f32() / top.to_f32()) }
+
+priv fn glow(y: f32, h: f32) -> ui.Color { fade(CYAN, 0.55 * (1.0 - y / h) + 0.08) }
+
+/// Speed over the length of the download, filled below the line.
+fn speed_graph(mut v: ui.View<Msg>, speeds: Vec<u64>, w: f32, h: f32) {
+    let top: u64 = 1
+    for x in speeds { top = std.num.max(top, x) }
+    v.canvas_static("graph", ui.Size { w, h }) { mut g =>
+        let foot = ui.canvas.StrokeStyle { width: 1.0, ink: tone(LINE) }
+        g.line(ui.canvas.Pt.new(0.0, h - 0.5), ui.canvas.Pt.new(w, h - 0.5), foot)
+        if speeds.is_empty() { return }
+        let st = ui.canvas.StrokeStyle { width: 2.0, ink: tone(CYAN), caps: 1 }
+        let n = speeds.len()
+        let step = w / std.num.max(n - 1, 1).to_f32()
+        for i in 0..std.num.max(n - 1, 1) {
+            let a = ui.canvas.Pt.new(step * i.to_f32(), graph_y(speeds[i], top, h))
+            // A single reading is a level line.
+            let b = ui.canvas.Pt.new(step * (i + 1).to_f32(), graph_y(speeds[std.num.min(i + 1, n - 1)], top, h))
+            let c = ui.canvas.Pt.new(a.x, h)
+            let d = ui.canvas.Pt.new(b.x, h)
+            g.tri(a, b, d, glow(a.y, h), glow(b.y, h), fade(CYAN, 0.02), 0)
+            g.tri(a, d, c, glow(a.y, h), fade(CYAN, 0.02), fade(CYAN, 0.02), 0)
+            g.line(a, b, st)
+        }
+    }
+}
+
+fn waiting_row(s: State, mut v: ui.View<Msg>, n: u64, d: Download, w: f32) {
+    let st = card_style(mut v, 11.0, 7.0)
+    let name_w = std.num.max(w - 560.0, 160.0)
+    v.row_ix(n, ui.Box { w: .Fixed(w), h: .Fixed(92.0), gap: 28.0, align: .Center, style: st }) { mut v =>
+        download_art(s, mut v, d.key, 190.0, 76.0)
+        v.col("words", ui.Box { w: .Fixed(name_w), gap: 7.0 }) { mut v =>
+            line(mut v, "name", d.name, name_w, 18.0, SEMI, TEXT)
+            let size = size_text(d.total)
+            line(mut v, "size", if d.done > 0 { "${size_text(d.done)} of $size${if d.paused { "  •  Paused" } else { "" }}" } else { size }, name_w, 15.0, REGULAR, DIM)
+        }
+        v.space()
+        btn_h(mut v, "start", I_PLAY, if d.done > 0 { "Resume" } else { "Start" }, .Primary, 42.0, .AskSteam { what: "install", id: d.id.clone() })
+        icon_btn(mut v, "steam", I_LINK, "Show in Steam", .Plain, 42.0, .SteamPage { path: "open/downloads" })
+        v.spacer("end", .Fixed(0.0), .Fixed(1.0))
+    }
+}
+
+fn done_row(s: State, mut v: ui.View<Msg>, n: u64, g: Game, w: f32) {
+    let st = card_style(mut v, 11.0, 7.0)
+    let roomy = w >= 900.0
+    let name_w = std.num.max(w - if roomy { 640.0 } else { 420.0 }, 160.0)
+    v.row_ix(n, ui.Box { w: .Fixed(w), h: .Fixed(92.0), gap: 28.0, align: .Center, style: st }) { mut v =>
+        wide_art(s, mut v, "art", g, 190.0, 76.0, 8.0)
+        v.col("words", ui.Box { w: .Fixed(name_w), gap: 7.0 }) { mut v =>
+            line(mut v, "name", g.name, name_w, 18.0, SEMI, TEXT)
+            words(mut v, "size", size_text(g.bytes), 15.0, REGULAR, DIM)
+        }
+        v.space()
+        if roomy {
+            sym(mut v, "ok", I_DONE, 28.0, CYAN)
+            words(mut v, "when", "Updated ${s.when(g.updated_at)}", 15.0, REGULAR, DIM)
+        }
+        btn_h(mut v, "play", I_PLAY, "Play", .Primary, 42.0, .Play { key: g.key.clone() })
+        v.spacer("end", .Fixed(0.0), .Fixed(1.0))
+    }
+}

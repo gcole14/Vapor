@@ -1,0 +1,75 @@
+namespace vapor
+
+priv const HASH: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+priv fn described(version: str, size: str, sha: str) -> str { "{\"version\":\"$version\",\"size\":$size,\"sha256\":\"$sha\",\"more\":[1]}" }
+
+/// Answers the question that Vapor last asked.
+priv fn answer(mut s: State, status: u32, body: str) { finish(mut s, s.next_job - 1, status, std.bytes.of_str(body)) }
+
+test "versions are compared as numbers" {
+    assert newer("0.10.0", "0.9.9") && newer("1.0.0", "0.99.99") && newer("0.6.1", "0.6.0")
+    assert !newer("0.6.0", "0.6.0") && !newer("0.6.0", "0.6.1") && !newer("0.9.0", "0.10.0")
+    for odd in ["", "1", "1.2", "1.2.3.4", "v1.2.3", "1.2.x", "9..9", "9.9.9/../x", "9999999.0.0", "-1.0.0", "+9.0.0"] { assert !newer(odd, "0.0.1") }
+    assert newer("999.0.0", VERSION)
+}
+
+test "a release needs a version, a size and a hash" {
+    let .Some(r) = read_release(std.bytes.of_str(described("1.2.3", "5", HASH)))? else { fail std.Malformed { at: 0 } }
+    assert r.version == "1.2.3" && r.size == 5
+    assert installer_url(r) == "https://github.com/gcole14/Vapor/releases/download/v1.2.3/Vapor-Setup.exe"
+    for bad in [described("1.2", "5", HASH), described("1.2.3", "0", HASH), described("1.2.3", "5", "ab"), described("1.2.3", "5", std.text.upper(HASH)), "{}"] {
+        assert read_release(std.bytes.of_str(bad))? is .None
+    }
+}
+
+test "Vapor looks every two minutes, offers an update once and installs it when asked" {
+    let s = State.new()
+    start(mut s)
+    on_time(mut s, 1000)
+    assert s.acts.any({ a => if a is .Fetch { id: _, url, body: _ } { url == newest_url() } else { false } }) && s.checking()
+    let asked = s.next_job
+    answer(mut s, 404, "")
+    on_time(mut s, 1119)
+    assert s.update is .None && s.next_job == asked && s.note.is_empty()
+    on_time(mut s, 1120)
+    assert s.next_job == asked + 1
+    s.acts = []
+    update(mut s, .Update)
+    assert s.acts.is_empty() && s.updating == .No
+
+    answer(mut s, 200, described("999.0.0", "5", HASH))
+    let told = Act.Notify { text: "Vapor 999.0.0 is ready to install" }
+    assert s.acts.len() == 1 && s.acts[0] == told
+    // The same one again isn't news, and neither is a reply that makes no sense.
+    s.acts = []
+    on_time(mut s, 1240)
+    s.acts = []
+    answer(mut s, 200, described("999.0.0", "5", HASH))
+    assert s.acts.is_empty() && s.update is .Some(_)
+    on_time(mut s, 1360)
+    s.acts = []
+    answer(mut s, 200, "<html>")
+    assert s.acts.is_empty() && s.update is .Some(_)
+
+    update(mut s, .Update)
+    update(mut s, .Update)
+    assert s.acts.len() == 1 && s.acts[0] is .GetUpdate(_) && s.busy()
+    // It doesn't look for another while it is busy with this one.
+    let jobs = s.next_job
+    on_time(mut s, 2000)
+    assert s.next_job == jobs
+    update_failed(mut s, "No")
+    assert s.updating == .No && s.note == "No" && s.update is .Some(_)
+}
+
+test "checking by hand always says something" {
+    let s = State.new()
+    s.now = 5
+    update(mut s, .CheckUpdate)
+    answer(mut s, 200, described(VERSION, "5", HASH))
+    assert s.note == "Vapor is up to date" && s.update is .None && s.acts.len() == 1
+    update(mut s, .CheckUpdate)
+    answer(mut s, 0, "")
+    assert s.note.starts_with("Vapor couldn't find out")
+}

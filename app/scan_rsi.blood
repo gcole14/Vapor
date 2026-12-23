@@ -1,0 +1,87 @@
+/// Finds Star Citizen. The RSI Launcher encrypts its own list of games, so this looks for the
+/// game's folder in the places the launcher's log mentions and in the usual ones on each drive.
+namespace vapor
+
+priv const RSI_ART: str = "https://media.robertsspaceindustries.com/"
+priv const SC: str = "/StarCitizen"
+
+/// The `StarCitizen` folders that the launcher's log names, the latest first.
+pub fn rsi_folders(log: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in log.lines() {
+        // Paths are written as C:\\Games\\StarCitizen\\LIVE.
+        let rest = line.replace("\\\\", "/")
+        loop {
+            let at = rest.find(SC) catch { std.NotFound { .. } => break }
+            let end = at + SC.len()
+            let next = if end < rest.len() { rest[end..end + 1].clone() } else { "" }
+            let colon = rest[..at + 1].rfind(":/") ?? 0
+            if colon > 0 && (next.is_empty() || next == "/" || next == "\\" || next == "\"" || next == " " || next == ",") {
+                let dir = rest[colon - 1..end].clone()
+                out.retain { d => folder_key(d) != folder_key(dir) }
+                out.insert(0, move dir) ?? ()
+            }
+            rest = rest[end..].clone()
+        }
+    }
+    out
+}
+
+/// Where the game usually is on a drive, such as `C:`.
+priv fn usual_folders(drive: str) -> Vec<str> {
+    ["$drive/Program Files/Roberts Space Industries$SC", "$drive/Roberts Space Industries$SC", "$drive/RSI$SC", "$drive/Games$SC", "$drive$SC"]
+}
+
+/// One of the game's channels: the public one is LIVE, and test versions have others.
+priv fn rsi_game(channel: str, dir: str, launcher: str) -> Game {
+    Game {
+        key: "rsi:$channel"
+        source: .Rsi
+        id: channel.clone()
+        name: if channel == "LIVE" { "Star Citizen" } else { "Star Citizen ($channel)" }
+        dir: dir.clone()
+        launch: if launcher.is_empty() { .Nothing } else { .Exe { path: launcher.clone(), args: "" } }
+        icon: "$dir/StarCitizen_Launcher.exe"
+        cover: "${RSI_ART}xbh0ul5tlv5pn/source.jpg"
+        wide: "${RSI_ART}xbh0ul5tlv5pn/slideshow_wide.jpg"
+        hero: "${RSI_ART}g6hgq926oy1ey/source.jpg"
+    }
+}
+
+/// `folders` are where the game may be, the likeliest first. `launcher` is the RSI Launcher's program.
+pub fn rsi_games(folders: Vec<str>, launcher: str) -> Vec<Game> needs { std.sys.Fs } {
+    let games: Vec<Game> = []
+    for folder in folders {
+        for dir in folders_in(folder) {
+            // The launcher makes the folder, and then a .part file, long before the game is there.
+            let data = std.sys.Fs.lstat("$dir/Data.p4k") catch { std.sys.IoError { .. } => continue }
+            if !(std.sys.Fs.exists("$dir/StarCitizen_Launcher.exe") ?? false) { continue }
+            let channel = std.text.upper(std.path.file_name_in(.Windows, dir) ?? "")
+            let g = rsi_game(channel, dir, launcher)
+            if games.any({ have => have.key == g.key }) { continue }
+            // Nearly all of the game is in this one file.
+            g.bytes = data.len
+            // The game writes this each time it runs.
+            let log = std.sys.Fs.lstat("$dir/Game.log") catch { std.sys.IoError { .. } => {
+                games.push(move g)
+                continue
+            } }
+            g.played_at = (std.num.max(log.modified.ns, 0) / 1_000_000_000).to_u64()
+            games.push(move g)
+        }
+    }
+    games
+}
+
+/// `log_dir` is where the launcher keeps its logs, and `drives` are this PC's, such as `C:`.
+pub fn rsi_scan(log_dir: str, drives: Vec<str>, programs: Vec<Program>) -> Vec<Game> needs { std.sys.Fs } {
+    let launcher = ""
+    for p in programs {
+        let exe = "${p.dir.replace("\\", "/")}/RSI Launcher.exe"
+        if p.dir.ends_with("RSI Launcher") && (std.sys.Fs.exists(exe) ?? false) { launcher = move exe }
+    }
+    let folders = rsi_folders(std.sys.Fs.read_text("$log_dir/log.log") ?? "")
+    for d in rsi_folders(std.sys.Fs.read_text("$log_dir/log.old.log") ?? "") { folders.push(d.clone()) }
+    for drive in drives { for d in usual_folders(drive) { folders.push(d.clone()) } }
+    rsi_games(folders, launcher)
+}

@@ -1,0 +1,154 @@
+/// Home: the game played last, a few more, and who is online.
+namespace vapor
+
+/// The last game played, over its art.
+fn featured_hero(s: State, mut v: ui.View<Msg>, full: f32, tall: f32, lead: str) {
+    let h = std.num.max(std.num.min(full * 0.265, tall * 0.42), 280.0)
+    let pick = featured(s)
+    let src = if pick is .Some(i) { hero_of(s, s.games[i]) } else { "" }
+    hero(s, mut v, "hero", src, full, h) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(full), h: .Fixed(h), justify: .Center, gap: 6.0, pad: ui.Insets { left: SIDE + 28.0, top: 0.0, right: SIDE, bottom: 24.0 } }) { mut v =>
+            let .Some(i) = pick else {
+                words(mut v, "lead", lead, 20.0, REGULAR, TEXT)
+                words(mut v, "name", "Nothing played yet", 46.0, DISPLAY, TEXT)
+                prose(mut v, "why", "Start a game and it will be waiting here next time.", 16.0, DIM)
+                return
+            }
+            let g = s.games[i]
+            let (name, _) = split_title(g.name)
+            words(mut v, "lead", lead, 20.0, REGULAR, TEXT)
+            line(mut v, "name", name, std.num.min(full - 140.0, full * 0.72), big_type(full), DISPLAY, TEXT)
+            v.spacer("g1", .Fill, .Fixed(2.0))
+            played_line(s, mut v, g, false)
+            v.spacer("g2", .Fill, .Fixed(12.0))
+            v.row("do", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                play_button(s, mut v, g)
+                icon_btn(mut v, "more", I_MORE, "More", .Plain, 48.0, .OpenGame { key: g.key.clone() })
+            }
+        }
+    }
+}
+
+fn big_type(full: f32) -> f32 { if full >= 1100.0 { 54.0 } else { 40.0 } }
+
+fn play_button(s: State, mut v: ui.View<Msg>, g: Game) {
+    if s.download_of(g.key) is .Some(d) {
+        if !g.installed || d.running {
+            btn_h(mut v, "play", I_DOWNLOAD, if d.running { "Downloading ${d.percent()}%" } else { "In your downloads" }, .Primary, 48.0, .Go { page: .Downloads })
+            return
+        }
+    }
+    btn_h(mut v, "play", if g.installed { I_PLAY } else { I_DOWNLOAD }, if g.installed { "Play" } else { "Install" }, .Primary, 48.0, .Play { key: g.key.clone() })
+}
+
+fn home_page(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
+    let who = s.who()
+    featured_hero(s, mut v, full, tall, if who.is_empty() { "Welcome to Vapor" } else { "Welcome back, $who" })
+    let beside = full >= 1080.0
+    let rail: f32 = if beside { std.num.min(full * 0.25, 420.0) } else { full - SIDE * 2.0 }
+    let left = if beside { full - SIDE * 2.0 - rail - 60.0 } else { full - SIDE * 2.0 }
+    v.spacer("gap", .Fill, .Fixed(8.0))
+    if beside {
+        v.row("body", ui.Box { pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+            jump_back(s, mut v, left)
+            v.spacer("g1", .Fixed(30.0), .Fixed(1.0))
+            upright(mut v, "split", 290.0)
+            v.spacer("g2", .Fixed(29.0), .Fixed(1.0))
+            friends_online(s, mut v, rail)
+        }
+    } else {
+        v.col("body", ui.Box { gap: 34.0, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+            jump_back(s, mut v, left)
+            friends_online(s, mut v, rail)
+        }
+    }
+}
+
+fn jump_back(s: State, mut v: ui.View<Msg>, w: f32) {
+    let cols: u64 = if w >= 760.0 { 3 } else { 2 }
+    let gap: f32 = 16.0
+    let cw = (w - gap * (cols - 1).to_f32()) / cols.to_f32()
+    v.col("jump", ui.Box { w: .Fixed(w), gap: 18.0 }) { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            title(mut v, "t", "Jump back in")
+            v.space()
+            more_link(mut v, "all", "View library", .Go { page: .Library })
+        }
+        // The first is already at the top of the page.
+        let top = featured(s)
+        let list = recent_games_here(s, cols + 1)
+        if top is .Some(first) { list.retain { i => i != first } }
+        list.truncate(cols)
+        if list.is_empty() {
+            prose(mut v, "none", "Games you play will show up here.", 15.0, DIM)
+            return
+        }
+        v.row("cards", ui.Box { gap }) { mut v =>
+            for n in 0..list.len() { jump_card(s, mut v, n, s.games[list[n]], cw) }
+        }
+    }
+}
+
+fn jump_card(s: State, mut v: ui.View<Msg>, n: u64, g: Game, w: f32) {
+    let st = v.style(ui.Style { hover_opacity: .Some(0.85) })
+    let h = w * 0.6
+    v.col_ix(n, ui.Box { w: .Fixed(w), gap: 8.0, style: st }) { mut v =>
+        v.on_click(.OpenGame { key: g.key.clone() })
+        v.stack("top", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+            wide_art(s, mut v, "art", g, w, h, 11.0)
+            badge(s, mut v, g, w, h)
+        }
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        line(mut v, "name", g.name, w, 18.0, SEMI, TEXT)
+        v.row("time", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+            sym(mut v, "i", I_CLOCK, 17.0, DIM)
+            words(mut v, "t", if g.minutes > 0 { "${hours(g.minutes)} played" } else if g.played_at > 0 { "Played ${s.when(g.played_at)}" } else { "Not played yet" }, 15.0, REGULAR, DIM)
+        }
+    }
+}
+
+/// The tick that says a game is ready to play, or how far its download is.
+fn badge(s: State, mut v: ui.View<Msg>, g: Game, w: f32, h: f32) {
+    let down = s.download_of(g.key)
+    let shade = v.style(ui.Style { bg: .Some(fade(0x000000, 0.45)), radius: 14.0 })
+    v.col("badge", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, justify: .End, pad: ui.Insets.all(12.0) }) { mut v =>
+        if down is .Some(d) {
+            if d.running || d.done > 0 {
+                v.row("bar", ui.Box { w: .Fixed(w - 24.0), gap: 10.0, align: .Center }) { mut v =>
+                    meter(mut v, "m", w - 78.0, 6.0, d.percent().to_f32() / 100.0)
+                    words(mut v, "p", "${d.percent()}%", 14.0, MEDIUM, TEXT)
+                }
+                return
+            }
+        }
+        if g.installed { v.row("tick", ui.Box { w: .Hug, style: shade }) { mut v => sym(mut v, "i", I_DONE, 24.0, 0xFFFFFF) } }
+    }
+}
+
+fn friends_online(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.col("friends", ui.Box { w: .Fixed(w), gap: 18.0 }) { mut v =>
+        title(mut v, "t", "Friends online")
+        if !friends_ready(s) {
+            friends_gate(s, mut v)
+            return
+        }
+        let n: u64 = 0
+        for f in s.friends {
+            if !f.online() || n >= 3 { continue }
+            v.row_ix(n, ui.Box { gap: 20.0, align: .Center }) { mut v =>
+                let st = v.style(ui.Style { hover_opacity: .Some(0.8) })
+                v.row("who", ui.Box { w: .Fixed(w - 60.0), gap: 20.0, align: .Center, style: st }) { mut v =>
+                    v.on_click(.PickFriend { id: f.id.clone() })
+                    face(s, mut v, "face", f.avatar, f.name, 66.0, .Some(state_dot(f)), BASE)
+                    v.col("words", ui.Box { w: .Fixed(w - 148.0), gap: 4.0 }) { mut v =>
+                        line(mut v, "name", f.name, w - 148.0, 18.0, SEMI, TEXT)
+                        line(mut v, "now", doing(s, f), w - 148.0, 15.0, REGULAR, DIM)
+                    }
+                }
+                icon_btn(mut v, "chat", I_CHAT, "Message ${f.name}", .Plain, 40.0, .Chat { id: f.id.clone() })
+            }
+            n += 1
+        }
+        if n == 0 { prose(mut v, "none", "None of your friends are online right now.", 15.0, DIM) }
+    }
+}

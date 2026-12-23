@@ -1,0 +1,130 @@
+/// Follows Steam's downloads through the files the client writes.
+///
+/// Steam offers other programs no way to ask about or control a download. Its manifests say
+/// what is waiting and how much has arrived, and its log gives the speed about once a minute.
+namespace vapor
+
+priv const UPDATE_WANTED: u64 = 2
+priv const RUNNING: u64 = 256
+priv const PAUSED: u64 = 512
+priv const STARTED: u64 = 1024
+/// Reconfiguring, validating, adding files, preallocating, downloading, staging, committing.
+priv const WORKING: u64 = 65536 + 131072 + 262144 + 524288 + 1048576 + 2097152 + 4194304
+
+/// What the log says about the newest download.
+pub struct Feed {
+    /// The app id Steam is working on, or "".
+    pub id: str = ""
+    /// Bytes a second, oldest first.
+    pub speeds: Vec<u64> = []
+    /// Bytes that had arrived by the last speed reading.
+    pub done: u64 = 0
+    pub total: u64 = 0
+}
+
+priv const FEED_KEEPS: u64 = 60
+
+priv fn digits_at(s: [u8], at: u64, count: u64) -> u64 {
+    let n: u64 = 0
+    for i in at..at + count {
+        if i >= s.len() || s[i] < '0' || s[i] > '9' { return 0 }
+        n = n * 10 + (s[i] - '0').to_u64()
+    }
+    n
+}
+
+/// Seconds since 1970 for `[2026-12-22 16:03:57]`, in whatever zone the log uses. 0 when it isn't one.
+pub fn log_time(line: str) -> u64 {
+    let b = std.bytes.of_str(line)
+    if b.len() < 21 || b[0] != '[' || b[20] != ']' { return 0 }
+    let s = b.view_of()
+    let month = digits_at(s, 6, 2)
+    let year = digits_at(s, 1, 4)
+    if month < 1 || month > 12 || year < 1970 { return 0 }
+    let y = if month <= 2 { year - 1 } else { year }
+    let mp = if month > 2 { month - 3 } else { month + 9 }
+    let days = y / 400 * 146097 + (y % 400) * 365 + (y % 400) / 4 - (y % 400) / 100 + (153 * mp + 2) / 5 + digits_at(s, 9, 2)
+    if days < 719469 { return 0 }
+    (days - 719469) * 86400 + digits_at(s, 12, 2) * 3600 + digits_at(s, 15, 2) * 60 + digits_at(s, 18, 2)
+}
+
+/// `499.351 Mbps` in bytes a second.
+priv fn log_speed(text: str) -> u64 {
+    let end = text.find(" Mbps") ?? return 0
+    let whole = text[..end]
+    let dot = whole.find(".") ?? whole.len()
+    let mega = std.text.parse_u64(whole[..dot].trim()) ?? 0
+    let rest = if dot < whole.len() { digits_at(std.bytes.of_str(whole).view_of(), dot + 1, 3) } else { 0 }
+    if mega > 1_000_000 { return 0 }
+    (mega * 1000 + rest) * 125
+}
+
+priv fn after(line: str, mark: str) -> str {
+    let at = line.find(mark) ?? return ""
+    line[at + mark.len()..].clone()
+}
+
+/// Reads the end of Steam's `content_log.txt`.
+pub fn read_feed(log: str) -> Feed {
+    let out = Feed {}
+    let last: u64 = 0
+    for line in log.lines() {
+        if line.contains("] AppID ") {
+            let rest = after(line, "] AppID ")
+            let id = rest[..rest.find(" ") ?? 0].clone()
+            if rest.contains(" update started : download ") {
+                // `download 0/44004393328, store ...`
+                let amounts = after(rest, " update started : download ")
+                let slash = amounts.find("/") ?? continue
+                let end = amounts.find(",") ?? amounts.len()
+                if slash > end { continue }
+                out = Feed {
+                    id: move id
+                    done: std.text.parse_u64(amounts[..slash]) ?? 0
+                    total: std.text.parse_u64(amounts[slash + 1..end].trim()) ?? 0
+                }
+                last = log_time(line)
+            } else if id == out.id && rest.contains(" state changed : ") && !rest.contains("Update Running") {
+                out = Feed {}
+            }
+        } else if !out.id.is_empty() && line.contains("] Current download rate: ") {
+            let now = log_time(line)
+            let speed = log_speed(after(line, "] Current download rate: "))
+            // Each reading covers the time since the one before.
+            if now > last && last > 0 { out.done += speed * std.num.min(now - last, 300) }
+            last = now
+            out.speeds.push(speed)
+        }
+    }
+    if out.speeds.len() > FEED_KEEPS { out.speeds = out.speeds.view_of()[out.speeds.len() - FEED_KEEPS..].to_vec() }
+    if out.total > 0 { out.done = std.num.min(out.done, out.total) }
+    out
+}
+
+/// Games that are downloading, or waiting to: the one Steam is working on, then the rest by name.
+pub fn pending(list: Vec<Manifest>, feed: Feed) -> Vec<Download> {
+    let out: Vec<Download> = []
+    for m in list {
+        if m.flags & (UPDATE_WANTED | RUNNING | PAUSED | STARTED | WORKING) == 0 { continue }
+        let live = feed.id == m.id
+        let running = m.flags & PAUSED == 0 && (live || m.flags & (RUNNING | WORKING) != 0)
+        let total = if m.total > 0 { m.total } else if live { feed.total } else { m.bytes }
+        out.push(Download {
+            id: m.id.clone()
+            key: "steam:${m.id}"
+            name: m.name.clone()
+            total
+            done: std.num.min(std.num.max(m.done, if live { feed.done } else { 0 }), total)
+            running
+            paused: m.flags & PAUSED != 0
+        })
+    }
+    out.sort_by { a, b =>
+        if a.running != b.running { if a.running { .Less } else { .Greater } }
+        else { std.text.lower(a.name).cmp(std.text.lower(b.name)) }
+    }
+    out
+}
+
+/// Whole percent, 0 to 100.
+pub fn Download.percent(d: Download) -> u64 { if d.total == 0 { 0 } else { std.num.min(d.done * 100 / d.total, 100) } }

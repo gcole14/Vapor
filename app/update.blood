@@ -1,0 +1,65 @@
+/// Keeping Vapor up to date. Each release on GitHub has an installer and a small `latest.json`
+/// that describes it. Vapor reads that file, offers the update, and runs the installer when asked.
+namespace vapor
+
+pub const RELEASES: str = "https://github.com/gcole14/Vapor/releases"
+/// How often to look, in seconds.
+pub const UPDATE_EVERY: u64 = 120
+/// Installs without questions, and then starts Vapor again.
+pub const INSTALL_ARGS: str = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1"
+
+@derive(Eq, Show)
+pub struct Release {
+    pub version: str = ""
+    pub size: u64 = 0
+    /// Of the installer, in lowercase hex.
+    pub sha256: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum Updating {
+    No
+    /// Percent of the installer that is here.
+    Fetching { percent: u64 }
+    /// The installer is taking over.
+    Installing
+}
+
+/// The three numbers of a version such as `0.6.0`.
+priv fn version_parts(v: str) -> Option<[u64; 3]> {
+    let out: [u64; 3] = [0, 0, 0]
+    let parts = v.split(".")
+    if parts.len() != 3 { return .None }
+    for i in 0..3u64 {
+        let p = parts[i]
+        if p.is_empty() || p.len() > 6 { return .None }
+        for b in std.bytes.of_str(p) { if b < 48 || b > 57 { return .None } }
+        out[i] = std.text.parse_u64(p) ?? return .None
+    }
+    .Some(out)
+}
+
+/// Whether version `a` came after version `b`. False when either isn't a version.
+pub fn newer(a: str, b: str) -> bool {
+    let .Some(x) = version_parts(a) else { return false }
+    let .Some(y) = version_parts(b) else { return false }
+    for i in 0..3u64 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+/// Reads `latest.json`. `.None` when it doesn't describe a release properly.
+pub fn read_release(json: [u8]) -> Option<Release> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(json)
+    let r = Release { version: c.str_or("version", "")?, size: c.u64_or("size", 0)?, sha256: c.str_or("sha256", "")? }
+    if version_parts(r.version) is .None || r.size == 0 || r.sha256.len() != 64 { return .None }
+    for b in std.bytes.of_str(r.sha256) { if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return .None } }
+    .Some(move r)
+}
+
+pub fn newest_url() -> str { "$RELEASES/latest/download/latest.json" }
+
+/// The address is made here, so `latest.json` can't send Vapor anywhere else.
+pub fn installer_url(r: Release) -> str { "$RELEASES/download/v${r.version}/Vapor-Setup.exe" }
+
+/// The page that says what is new in a version.
+pub fn notes_url(version: str) -> str { "$RELEASES/tag/v$version" }

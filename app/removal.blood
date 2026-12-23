@@ -1,0 +1,134 @@
+/// Uninstalling. Vapor never deletes a game itself. It runs the uninstaller that the launcher
+/// registered with Windows, the same one that Windows' own list of apps runs.
+namespace vapor
+
+/// A line in Windows' list of installed programs.
+pub struct Program {
+    pub key: str
+    pub dir: str
+    /// The command that uninstalls it.
+    pub remove: str = ""
+}
+
+/// `key`, folder and command, with tabs between them, one program on each line.
+pub fn read_programs(text: str) -> Vec<Program> {
+    let out: Vec<Program> = []
+    for line in text.lines() {
+        let parts = line.split("\t")
+        if parts.len() == 3 { out.push(Program { key: parts[0].clone(), dir: parts[1].clone(), remove: parts[2].trim() }) }
+    }
+    out
+}
+
+/// Splits a command into its program and the rest. `.Nothing` unless it names an .exe by its full path.
+pub fn read_command(text: str) -> Launch {
+    let path = ""
+    let args = ""
+    if text.starts_with("\"") {
+        let end = text[1..].find("\"") ?? return .Nothing
+        path = text[1..end + 1].clone()
+        args = text[end + 2..].trim()
+    } else {
+        let end = std.text.lower(text).find(".exe") ?? return .Nothing
+        path = text[..end + 4].clone()
+        args = text[end + 4..].trim()
+    }
+    if path.len() < 8 || path[1..2] != ":" || !std.text.lower(path).ends_with(".exe") { return .Nothing }
+    .Exe { path: path.replace("\\", "/"), args: move args }
+}
+
+/// A folder's name in a form that can be compared.
+pub fn folder_key(dir: str) -> str {
+    let out = std.text.lower(dir.replace("\\", "/"))
+    while out.ends_with("/") { out = out[..out.len() - 1].clone() }
+    out
+}
+
+priv const EPIC_LIBRARY: str = "com.epicgames.launcher://store/library"
+priv const WINDOWS_APPS: str = "ms-settings:appsfeatures"
+
+/// Windows' uninstall command for the program with this key.
+priv fn keyed_remover(key: str, programs: Vec<Program>) -> Launch {
+    for p in programs { if p.key == key { return read_command(p.remove) } }
+    .Nothing
+}
+
+/// The uninstaller that Windows lists for the game's own folder.
+priv fn listed_remover(g: Game, programs: Vec<Program>) -> Launch {
+    let here = folder_key(g.dir)
+    if here.is_empty() { return .Nothing }
+    for p in programs {
+        if folder_key(p.dir) != here { continue }
+        let found = read_command(p.remove)
+        if found != .Nothing { return found }
+    }
+    .Nothing
+}
+
+priv const BATTLE_NET: str = "/Battle.net.exe"
+
+/// Battle.net itself. It doesn't register every game with Windows, but can uninstall them all.
+priv fn battle_net(programs: Vec<Program>) -> Launch {
+    for p in programs { if p.key == "Battle.net" { return .Exe { path: "${p.dir.replace("\\", "/")}$BATTLE_NET", args: "" } } }
+    .Nothing
+}
+
+/// Whether the player has to finish the job in the app that Vapor opens.
+pub fn Game.by_hand(g: Game) -> bool {
+    g.source == .Epic || g.source == .Minecraft || g.source == .Rsi || g.source == .Blizzard && if g.remove is .Exe { path, args: _ } { path.ends_with(BATTLE_NET) } else { false }
+}
+
+/// How to uninstall `g`, or `.Nothing` when Vapor found no way.
+pub fn remover(g: Game, programs: Vec<Program>) -> Launch {
+    if !g.installed { return .Nothing }
+    match g.source {
+        // Windows' own entry is this link, handed to steam.exe.
+        .Steam => if g.app() == 0 { .Nothing } else { .Uri("steam://uninstall/${g.app()}") }
+        .Riot => keyed_remover("Riot Game ${g.id}", programs)
+        .Ea => listed_remover(g, programs)
+        .Blizzard => {
+            let found = listed_remover(g, programs)
+            if found == .Nothing { battle_net(programs) } else { found }
+        }
+        // Epic doesn't put its games on Windows' list.
+        .Epic => .Uri(EPIC_LIBRARY)
+        .Minecraft => .Uri(WINDOWS_APPS)
+        // Windows only lists the launcher, which does the rest itself.
+        .Rsi => g.launch.clone()
+    }
+}
+
+/// Riot leaves a game's folder and records behind, but takes it off Windows' list.
+pub fn riot_listed(g: Game, programs: Vec<Program>) -> bool {
+    let any = false
+    for p in programs {
+        if p.key == "Riot Game ${g.id}" { return true }
+        if p.key.starts_with("Riot Game ") { any = true }
+    }
+    !any
+}
+
+/// What happens after the button is pressed, and what the button says.
+pub fn removal_words(g: Game) -> (str, str) {
+    match g.source {
+        .Steam => ("Steam will open and ask you to confirm. It then removes the game's files.", "Uninstall")
+        .Riot => ("The Riot Client will open to remove the game.", "Uninstall")
+        .Blizzard => if g.by_hand() {
+            ("Battle.net hasn't given Windows an uninstaller for this game. Vapor will open Battle.net. There, choose the game, then the gear beside Play, then Uninstall.", "Open Battle.net")
+        } else { ("Battle.net's uninstaller will open to remove the game.", "Uninstall") }
+        .Ea => ("EA's uninstaller will open to remove the game.", "Uninstall")
+        .Epic => ("Epic can only uninstall from its own library. Vapor will open it. There, choose the three dots under ${g.name}, then Uninstall.", "Open Epic Games")
+        .Minecraft => if g.id == "java" {
+            ("Java Edition is removed together with the Minecraft Launcher. Vapor will open Windows' list of apps, where you can uninstall Minecraft Launcher. Your worlds are kept in the .minecraft folder, so make a copy of it first if you want to keep them.", "Open Windows Settings")
+        } else { ("Vapor will open Windows' list of apps. Find ${g.name} there and choose Uninstall. Worlds and progress saved on this PC may be removed with it.", "Open Windows Settings") }
+        .Rsi => ("Only the RSI Launcher can uninstall Star Citizen. Vapor will open it. There, open the game's settings and choose Uninstall Game.", "Open RSI Launcher")
+    }
+}
+
+/// A game that was sent to its uninstaller, until it is gone or `until` has passed.
+@derive(Eq, Show)
+pub struct Leaving {
+    pub key: str
+    pub name: str
+    pub until: u64
+}

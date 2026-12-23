@@ -1,0 +1,425 @@
+namespace vapor
+
+priv const ME: str = "76561197960435530"
+priv const PAL: str = "76561197960435531"
+priv const KEY: str = "0123456789ABCDEF0123456789ABCDEF"
+
+priv fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+/// The id of the last request, and clears what was queued.
+priv fn last_fetch(mut s: State) -> (u64, str) {
+    let id: u64 = 0
+    let where_to = ""
+    for a in s.acts { if a is .Fetch { id: n, url, body: _ } { id = n; where_to = url.clone() } }
+    s.acts = []
+    (id, where_to)
+}
+
+priv fn signed_in() -> State {
+    let s = State.new()
+    s.now = 1000
+    s.saved.steam_id = ME.clone()
+    s.key = KEY.clone()
+    s
+}
+
+priv fn load_friends(mut s: State, players: str) {
+    refresh_friends(mut s)
+    let (list, _) = last_fetch(mut s)
+    finish(mut s, list, 200, bytes("{\"friendslist\":{\"friends\":[{\"steamid\":\"$PAL\"}]}}"))
+    let (names, _) = last_fetch(mut s)
+    finish(mut s, names, 200, bytes("{\"response\":{\"players\":[$players]}}"))
+}
+
+priv fn steam(id: str, name: str) -> Game { steam_game(id, name) }
+
+test "owned games join installed ones without duplicates" {
+    let s = signed_in()
+    s.local = [steam("10", "beta")]
+    s.saved.started = [Started { key: "steam:10", at: 50 }]
+    rebuild(mut s)
+    refresh_account(mut s)
+    let (id, url) = last_fetch(mut s)
+    assert url.contains("GetOwnedGames")
+    finish(mut s, id, 200, bytes("{\"response\":{\"games\":[{\"appid\":10,\"name\":\"beta\",\"playtime_forever\":90,\"rtime_last_played\":70},{\"appid\":20,\"name\":\"Alpha\"}]}}"))
+    assert s.games.len() == 2 && s.games[0].name == "Alpha" && !s.games[0].installed
+    assert s.games[1].installed && s.games[1].minutes == 90 && s.games[1].played_at == 70
+    update(mut s, .InstalledOnly)
+    assert visible(s).len() == 1 && featured(s) == .Some(1)
+    update(mut s, .InstalledOnly)
+    update(mut s, .Find { text: " ALPH" })
+    assert visible(s).len() == 1
+    update(mut s, .Filter { source: .Some(.Riot) })
+    assert visible(s).is_empty() && count_from(s, .Some(.Steam)) == 2
+}
+
+test "playing records the time and starts the right thing" {
+    let s = State.new()
+    s.now = 500
+    let riot = Game { key: "riot:x", source: .Riot, id: "x", name: "X", launch: .Exe { path: "C:/r.exe", args: "--go" } }
+    s.local = [move riot]
+    rebuild(mut s)
+    update(mut s, .Play { key: "riot:x" })
+    assert s.acts[0] == .Run { path: "C:/r.exe", args: "--go" } && s.acts[1] == .Save
+    assert s.games[0].played_at == 500 && s.saved.started.len() == 1
+    update(mut s, .Play { key: "riot:x" })
+    assert s.saved.started.len() == 1
+    update(mut s, .Play { key: "gone" })
+    assert s.acts.len() == 4
+}
+
+test "an app from the Microsoft Store starts by its id, and brings its own artwork" {
+    let s = State.new()
+    s.now = 500
+    s.local = [Game { key: "minecraft:java", source: .Minecraft, id: "java", name: "M", launch: .App { id: "P_1!M" }, cover: "https://x/c.jpg" }]
+    rebuild(mut s)
+    on_time(mut s, 501)
+    assert !s.acts.any({ a => a is .Fetch { id: _, url: _, body: _ } })
+    s.acts = []
+    update(mut s, .Play { key: "minecraft:java" })
+    assert s.acts[0] == .StartApp { id: "P_1!M" } && s.games[0].played_at == 501
+    update(mut s, .Filter { source: .Some(.Minecraft) })
+    assert visible(s).len() == 1
+}
+
+test "a friend in an open lobby can be joined, and an invite carries my lobby" {
+    let s = signed_in()
+    load_friends(mut s, "{\"steamid\":\"$PAL\",\"personaname\":\"Pal\",\"personastate\":1,\"gameid\":\"10\",\"gameextrainfo\":\"Ten\",\"lobbysteamid\":\"99\"},{\"steamid\":\"$ME\",\"personaname\":\"Me\",\"personastate\":1,\"gameid\":\"20\",\"gameextrainfo\":\"Twenty\",\"lobbysteamid\":\"77\"}")
+    assert s.friends_load == .Ready && s.friends.len() == 1 && s.friends[0].name == "Pal"
+    assert s.saved.name == "Me"
+    s.items_due = false
+    assert !s.busy()
+    s.acts = []
+    update(mut s, .Join { id: PAL.clone() })
+    assert s.acts[0] == .Open { uri: "steam://joinlobby/10/99/$PAL" }
+    s.acts = []
+    update(mut s, .Invite { id: PAL.clone() })
+    assert s.acts[0] == .Copy { text: "Join me in Twenty: steam://joinlobby/20/77/$ME" }
+    assert s.acts[1] == .Open { uri: "steam://friends/message/$PAL" }
+}
+
+test "an invite falls back to the open game, and otherwise asks for one" {
+    let s = signed_in()
+    load_friends(mut s, "{\"steamid\":\"$PAL\",\"personaname\":\"Pal\",\"personastate\":1},{\"steamid\":\"$ME\",\"personaname\":\"Me\",\"personastate\":1}")
+    s.acts = []
+    update(mut s, .Invite { id: PAL.clone() })
+    assert s.acts.is_empty() && s.note.contains("Start a game")
+    s.local = [steam("10", "Ten")]
+    rebuild(mut s)
+    update(mut s, .OpenGame { key: "steam:10" })
+    assert s.acts == [.Look]
+    s.acts = []
+    update(mut s, .Invite { id: PAL.clone() })
+    assert s.acts[0] == .Copy { text: "Want to play Ten? https://store.steampowered.com/app/10" }
+}
+
+test "friends refresh on time, keep the last good list and explain a refused key" {
+    let s = signed_in()
+    refresh_friends(mut s)
+    let (id, _) = last_fetch(mut s)
+    finish(mut s, id, 403, [])
+    assert s.friends_load is .Failed { why: _ } && !s.friends_busy
+    load_friends(mut s, "{\"steamid\":\"$PAL\",\"personaname\":\"Pal\",\"personastate\":1}")
+    on_time(mut s, 1010)
+    assert !s.friends_busy
+    on_time(mut s, 1031)
+    assert s.friends_busy
+    let (again, _) = last_fetch(mut s)
+    finish(mut s, again, 0, [])
+    assert s.friends_load == .Ready && s.friends.len() == 1 && !s.friends_busy
+}
+
+test "sign-in trusts only a redirect Steam confirms, and signing out drops late replies" {
+    let s = State.new()
+    s.auth = .Waiting { port: 5000, nonce: "abc" }
+    redirected(mut s, "/auth/wrong?openid.mode=id_res")
+    assert s.auth is .Waiting { port: _, nonce: _ } && s.acts.is_empty()
+
+    s.auth = .Checking
+    fetch(mut s, .Verify { id: ME.clone() }, "u", "b")
+    let (no, _) = last_fetch(mut s)
+    finish(mut s, no, 200, bytes("ns:x\nis_valid:false\n"))
+    assert !s.signed_in() && s.auth == .Off
+
+    s.auth = .Checking
+    fetch(mut s, .Verify { id: ME.clone() }, "u", "b")
+    let (yes, _) = last_fetch(mut s)
+    finish(mut s, yes, 200, bytes("ns:x\nis_valid:true\n"))
+    assert s.signed_in() && s.page == .Settings
+
+    s.key_draft = " 0123456789abcdef0123456789abcdef "
+    update(mut s, .SaveKey)
+    assert s.has_key() && s.friends_busy && s.acts.contains(.SaveKey)
+    let (late, _) = last_fetch(mut s)
+    update(mut s, .SignOut)
+    finish(mut s, late, 200, bytes("{\"response\":{\"games\":[{\"appid\":20,\"name\":\"Alpha\"}]}}"))
+    assert !s.signed_in() && s.games.is_empty() && !s.friends_busy
+}
+
+test "cancelling a sign-in ignores the answer to it" {
+    let s = State.new()
+    s.auth = .Checking
+    fetch(mut s, .Verify { id: ME.clone() }, "u", "b")
+    let (id, _) = last_fetch(mut s)
+    update(mut s, .CancelSignIn)
+    finish(mut s, id, 200, bytes("is_valid:true\n"))
+    assert !s.signed_in() && s.auth == .Off
+}
+
+test "the store shows only the latest search" {
+    let s = State.new()
+    update(mut s, .StoreFind { text: "port" })
+    assert s.store_focus
+    update(mut s, .StoreSearch { text: "port" })
+    let (old, _) = last_fetch(mut s)
+    s.store_focus = false
+    update(mut s, .StoreFind { text: "portal" })
+    assert !s.store_focus
+    update(mut s, .StoreSearch { text: "port" })
+    assert s.acts.is_empty()
+    update(mut s, .StoreSearch { text: "portal" })
+    let (new, _) = last_fetch(mut s)
+    finish(mut s, old, 200, bytes("{\"items\":[{\"id\":1,\"name\":\"Wrong\"}]}"))
+    assert s.results.is_empty()
+    finish(mut s, new, 200, bytes("{\"items\":[{\"id\":400,\"name\":\"Portal\"}]}"))
+    assert s.results == [400] && s.results_load == .Ready
+}
+
+test "the store is asked about each game once, and again after a failure" {
+    let s = State.new()
+    s.now = 1000
+    s.local = [steam("10", "Ten"), steam("20", "Extras")]
+    s.local[0].played_at = 5
+    s.local[1].played_at = 9
+    rebuild(mut s)
+    on_time(mut s, 1001)
+    let (first, url) = last_fetch(mut s)
+    assert url.contains("GetItems")
+    finish(mut s, first, 500, [])
+    on_time(mut s, 1002)
+    assert s.acts.is_empty()
+    on_time(mut s, 1070)
+    let (again, _) = last_fetch(mut s)
+    // Before Steam answers, the newest is put forward. After, the add-on isn't.
+    assert featured(s) == .Some(0)
+    finish(mut s, again, 200, bytes("{\"response\":{\"store_items\":[{\"success\":1,\"appid\":10,\"name\":\"Ten\"},{\"success\":1,\"appid\":20,\"type\":4,\"name\":\"Extras\"}]}}"))
+    assert featured(s) == .Some(1) && recent_games_here(s, 9).len() == 1 && visible(s).len() == 2
+    s.items_due = true
+    on_time(mut s, 1071)
+    assert s.acts.is_empty()
+}
+
+test "a Battle.net game borrows its artwork from the Steam store" {
+    let s = State.new()
+    s.now = 1000
+    s.local = [Game { key: "blizzard:pro", source: .Blizzard, id: "pro", name: "Overwatch" }, Game { key: "riot:v", source: .Riot, id: "v", name: "VALORANT", wide: "https://r/w" }]
+    rebuild(mut s)
+    on_time(mut s, 1001)
+    assert s.acts.len() == 1
+    let (look, url) = last_fetch(mut s)
+    assert url.contains("term=Overwatch")
+    finish(mut s, look, 200, bytes("{\"items\":[{\"id\":7,\"name\":\"Overwatch®\"}]}"))
+    on_time(mut s, 1002)
+    let (item, _) = last_fetch(mut s)
+    finish(mut s, item, 200, bytes("{\"response\":{\"store_items\":[{\"success\":1,\"appid\":7,\"name\":\"Overwatch\",\"assets\":{\"asset_url_format\":\"a/$${FILENAME}\",\"library_capsule\":\"c.jpg\",\"main_capsule\":\"m.jpg\"}}]}}"))
+    assert cover_of(s, s.games[0]).ends_with("a/c.jpg") && wide_of(s, s.games[0]).ends_with("a/m.jpg")
+    assert wide_of(s, s.games[1]) == "https://r/w"
+}
+
+test "the launcher finds, moves and plays" {
+    let s = State.new()
+    s.local = [steam("1", "Portal"), steam("2", "Sportal"), steam("3", "Zed")]
+    rebuild(mut s)
+    update(mut s, .Palette)
+    assert s.palette && s.palette_focus && palette_hits(s).len() == 3
+    update(mut s, .PaletteFind { text: "PORT" })
+    let hits = palette_hits(s)
+    assert hits.len() == 2 && s.games[hits[0]].name == "Portal"
+    update(mut s, .PaletteMove { down: false })
+    assert s.palette_at == 1
+    update(mut s, .PaletteMove { down: true })
+    update(mut s, .PaletteGo { ix: s.palette_at })
+    assert !s.palette && s.acts[0] == .Open { uri: "steam://rungameid/1" }
+    update(mut s, .Palette)
+    update(mut s, .PaletteFind { text: "nothing like it" })
+    update(mut s, .PaletteGo { ix: 0 })
+    assert s.page == .Discover && s.store_find == "nothing like it" && s.results_load == .Busy
+}
+
+test "Escape closes one thing at a time" {
+    let s = State.new()
+    s.local = [steam("1", "One")]
+    rebuild(mut s)
+    s.page = .Library
+    update(mut s, .OpenGame { key: "steam:1" })
+    update(mut s, .Zoom { src: "x" })
+    update(mut s, .Palette)
+    update(mut s, .Zoom { src: "x" })
+    update(mut s, .Menu { which: .More })
+    update(mut s, .Back)
+    assert s.menu == .Closed && s.palette
+    update(mut s, .Back)
+    assert !s.palette && s.zoom == "x"
+    update(mut s, .Back)
+    assert s.zoom == "" && s.open_game == "steam:1"
+    update(mut s, .Back)
+    assert s.open_game == "" && s.page == .Library
+}
+
+test "collections and favourites filter the library" {
+    let s = State.new()
+    s.local = [steam("1", "One"), steam("2", "Two")]
+    s.local[1].minutes = 5
+    rebuild(mut s)
+    update(mut s, .Favourite { key: "steam:2" })
+    update(mut s, .ShowCollection { name: FAVOURITES.clone() })
+    assert visible(s) == [1]
+    update(mut s, .CollectionDraft { text: " Co-op " })
+    update(mut s, .NewCollection { key: "steam:1" })
+    update(mut s, .CollectionDraft { text: "Co-op" })
+    update(mut s, .NewCollection { key: "" })
+    assert s.saved.collections.len() == 1 && s.saved.collections[0].name == "Co-op" && s.note.contains("already")
+    update(mut s, .ShowCollection { name: "Co-op" })
+    assert visible(s) == [0]
+    update(mut s, .InCollection { name: "Co-op", key: "steam:1" })
+    assert visible(s).is_empty()
+    update(mut s, .DropCollection { name: "Co-op" })
+    assert s.collection == "" && visible(s).len() == 2
+    update(mut s, .SortBy { by: .Played })
+    assert visible(s) == [1, 0]
+}
+
+test "a finished download is announced, and progress moves between readings" {
+    let s = State.new()
+    s.now = 100
+    let d = Download { id: "1", key: "steam:1", name: "One", done: 0, total: 1000_000, running: true }
+    set_downloads(mut s, [d.clone()], Feed { id: "1", speeds: [2000], done: 10_000, total: 1000_000 })
+    assert s.acts.is_empty() && s.speed() == 2000
+    s.now = 110
+    assert s.moved(d).done == 20_000
+    s.now = 1_000_000
+    assert s.moved(d).done == 180_000
+    set_downloads(mut s, [], Feed {})
+    assert s.acts == [.Scan, .Notify { text: "One is ready to play" }]
+}
+
+test "a friend starting a game is announced once, unless that is turned off" {
+    let idle = "{\"steamid\":\"$PAL\",\"personaname\":\"Pal\",\"personastate\":1}"
+    let busy = "{\"steamid\":\"$PAL\",\"personaname\":\"Pal\",\"personastate\":1,\"gameid\":\"10\",\"gameextrainfo\":\"Ten\"}"
+    let s = signed_in()
+    load_friends(mut s, idle)
+    assert s.acts.is_empty()
+    load_friends(mut s, busy)
+    assert s.acts.contains(.Notify { text: "Pal is playing Ten" })
+    s.acts = []
+    load_friends(mut s, busy)
+    assert s.acts.is_empty()
+    update(mut s, .NoticeFriends)
+    load_friends(mut s, idle)
+    s.acts = []
+    load_friends(mut s, busy)
+    assert s.acts.is_empty()
+}
+
+test "closing the window hides it only with the tray on" {
+    let s = State.new()
+    update(mut s, .Tray)
+    update(mut s, .CloseWindow)
+    assert s.hidden && !s.quit
+    update(mut s, .Tray)
+    update(mut s, .CloseWindow)
+    assert s.quit
+}
+
+test "settings survive a round trip, and older files still load" {
+    let saved = Saved { steam_id: ME.clone(), name: "A \"B\"", started: [Started { key: "steam:1", at: 9 }], collections: [Collection { name: "C", keys: ["steam:1"] }], kept: [5], start: "Library", tray: true }
+    let back = std.json.decode<Saved>(std.json.encode(saved))?
+    assert back.steam_id == ME && back.name == "A \"B\"" && back.started[0].at == 9
+    assert back.collections[0].keys == ["steam:1"] && back.kept == [5] && back.tray && back.covers == 1
+    let old = std.json.decode<Saved>("{\"steam_id\":\"$ME\",\"started\":[]}")?
+    assert old.steam_id == ME && old.start == "Home" && old.notice_friends && !old.tray
+    let s = State.new()
+    s.saved = move back
+    start(mut s)
+    assert s.page == .Library
+}
+
+test "times, sizes and titles read naturally" {
+    let noon: u64 = 20_000 * 86400 + 43200
+    assert ago(noon, 0) == "never" && ago(noon, noon - 3600) == "today" && ago(noon, noon - 50_000) == "yesterday"
+    assert ago(noon, noon - 40 * 86400) == "1 month ago" && ago(noon, noon + 99) == "today"
+    assert ago_short(noon, noon - 7200) == "2h ago"
+    assert hours(59) == "59m" && hours(61) == "1h 01m" && hours(2538) == "42h 18m"
+    assert size_text(500 * 1_048_576) == "500 MB" && size_text(1536 * 1_048_576) == "1.5 GB" && size_text(5) == "Under 1 MB"
+    assert speed_text(61_000_000) == "61 MB/s" && speed_text(2_450_000) == "2.4 MB/s"
+    assert left_text(60_000_000, 1_000_000) == "1 min left" && left_text(5, 0) == ""
+    assert date_text(1_607_558_400) == "Dec 10, 2020" && date_text(1_709_164_800) == "Feb 29, 2024"
+    let (name, edition) = split_title("Ghost of Tsushima™ DIRECTOR'S CUT")
+    assert name == "Ghost of Tsushima" && edition == "DIRECTOR'S CUT"
+    let (plain, none) = split_title("Hollow Knight: Silksong")
+    assert plain == "Hollow Knight: Silksong" && none == ""
+}
+
+test "picking a friend opens their chat, and nothing opens one by itself" {
+    let s = signed_in()
+    load_friends(mut s, "{\"steamid\":\"$PAL\",\"personaname\":\"Pal\",\"personastate\":1}")
+    s.acts = []
+    update(mut s, .Go { page: .Friends })
+    on_time(mut s, 1001)
+    assert s.acts == [.StartChat] && s.chat == .Loading && s.picked.is_empty()
+    on_time(mut s, 1002)
+    assert s.acts.len() == 1
+    s.chat = .Ready
+    assert chat_hole(s, 1440.0, 880.0) is .None
+    s.acts = []
+    update(mut s, .PickFriend { id: "../nope" })
+    assert s.acts.is_empty() && s.picked.is_empty()
+    update(mut s, .Go { page: .Home })
+    update(mut s, .Chat { id: PAL.clone() })
+    assert s.page == .Friends && s.picked == PAL && s.acts == [.ChatWith { id: PAL.clone() }]
+    assert chat_hole(s, 1440.0, 880.0) is .Some(_)
+    update(mut s, .Go { page: .Home })
+    assert chat_hole(s, 1440.0, 880.0) is .None
+}
+
+test "signing in to the chat and group chats both show Steam's page" {
+    let s = signed_in()
+    load_friends(mut s, "{\"steamid\":\"$PAL\",\"personaname\":\"Pal\",\"personastate\":1}")
+    update(mut s, .Go { page: .Friends })
+    s.chat = .SignIn
+    assert chat_hole(s, 1440.0, 880.0) is .Some(_)
+    s.chat = .Ready
+    assert chat_hole(s, 1440.0, 880.0) is .None
+    update(mut s, .ShowPeople { which: .Groups })
+    assert chat_hole(s, 1440.0, 880.0) is .Some(_)
+    s.chat = .Failed
+    assert chat_hole(s, 1440.0, 880.0) is .None
+    s.acts = []
+    update(mut s, .SignOut)
+    assert s.acts.contains(.ForgetChat) && chat_hole(s, 1440.0, 880.0) is .None
+}
+
+test "the chat page's title says who has written" {
+    let s = signed_in()
+    load_friends(mut s, "{\"steamid\":\"$PAL\",\"personaname\":\"Pal\",\"personastate\":1}")
+    s.chat = .Ready
+    chat_title(mut s, "Pal")
+    chat_title(mut s, "Pal + 1 Chat")
+    chat_title(mut s, "Stranger says...")
+    assert s.unread.is_empty()
+    chat_title(mut s, "Pal says...")
+    chat_title(mut s, "Friends List")
+    assert s.unread == [PAL.clone()]
+    // A round that names no one means it was read.
+    chat_title(mut s, "Friends List")
+    assert s.unread.is_empty()
+    chat_title(mut s, "Pal says...")
+    s.unread_at = 1000
+    on_time(mut s, 1100)
+    assert s.unread.len() == 1
+    on_time(mut s, 1151)
+    assert s.unread.is_empty()
+    chat_title(mut s, "Pal says...")
+    update(mut s, .PickFriend { id: PAL.clone() })
+    assert s.unread.is_empty()
+}

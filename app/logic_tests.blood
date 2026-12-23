@@ -1,0 +1,338 @@
+namespace vapor
+
+priv const ID: str = "76561197960435530"
+
+test "KeyValues nests, unescapes and survives truncation" {
+    let kv = kv_parse("\"AppState\"\n{\n \"appid\" \"10\" // note\n \"Inner\" { \"Path\" \"B:\\\\Games\\\\X\" }\n \"name\" \"A \\\"B\\\"\"\n}")
+    assert kv_get(kv, "appstate/appid") == "10"
+    assert kv_get(kv, "appstate/inner/path") == "B:\\Games\\X"
+    assert kv_get(kv, "appstate/name") == "A \"B\""
+    assert kv_parse("\"a\" { \"b").len() == 0
+    assert kv_parse("}}}{").len() == 0
+}
+
+test "Steam scan reads every library, skips tools and finds hashed artwork" {
+    provide { std.sys.MemFs } {
+        let art = "S/appcache/librarycache"
+        for d in ["S/steamapps", "D/steamapps", "$art/10", "$art/20/abc"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("S/steamapps/libraryfolders.vdf", "\"libraryfolders\" { \"0\" { \"path\" \"S\" } \"1\" { \"path\" \"D\" } }")?
+        std.sys.write_text("S/steamapps/appmanifest_10.acf", "\"AppState\" { \"appid\" \"10\" \"name\" \"Ten\" \"StateFlags\" \"4\" \"installdir\" \"ten\" \"SizeOnDisk\" \"99\" \"LastPlayed\" \"7\" }")?
+        std.sys.write_text("S/steamapps/appmanifest_228980.acf", "\"AppState\" { \"appid\" \"228980\" \"name\" \"Steamworks Common Redistributables\" \"StateFlags\" \"4\" }")?
+        std.sys.write_text("D/steamapps/appmanifest_20.acf", "\"AppState\" { \"appid\" \"20\" \"name\" \"Twenty\" \"StateFlags\" \"1026\" }")?
+        std.sys.write_text("$art/10/library_600x900.jpg", "x")?
+        std.sys.write_text("$art/20/abc/library_capsule.jpg", "x")?
+        let games = steam_scan("S")
+        assert games.len() == 2
+        assert games[0].name == "Ten" && games[0].installed && games[0].bytes == 99 && games[0].played_at == 7
+        assert games[0].cover == "$art/10/library_600x900.jpg"
+        assert games[0].launch == .Uri("steam://rungameid/10")
+        assert games[1].cover == "$art/20/abc/library_capsule.jpg"
+        assert !games[1].installed && games[1].launch == .Uri("steam://install/20")
+        assert games[1].hero.is_empty()
+        assert steam_scan("").is_empty() && steam_scan("missing").is_empty()
+    }
+}
+
+test "Riot scan keeps only games that are still on disk" {
+    provide { std.sys.MemFs } {
+        for d in ["R/Metadata/valorant.live", "R/Metadata/bacon.live", "R/Metadata/Riot Client", "G/VALORANT"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("R/RiotClientInstalls.json", "{\"rc_live\":\"C:/Riot/RiotClientServices.exe\"}")?
+        std.sys.write_text("R/Metadata/valorant.live/valorant.live.product_settings.yaml", "x: 1\nproduct_install_full_path: \"G/VALORANT\"\n")?
+        std.sys.write_text("R/Metadata/bacon.live/bacon.live.product_settings.yaml", "product_install_full_path: \"G/Gone\"\n")?
+        let games = riot_scan("R")
+        assert games.len() == 1 && games[0].name == "VALORANT"
+        assert games[0].launch == .Exe { path: "C:/Riot/RiotClientServices.exe", args: "--launch-product=valorant --launch-patchline=live" }
+        for link in [games[0].cover.clone(), games[0].wide.clone(), games[0].hero.clone()] { assert link.starts_with("https://cmsassets.rgpub.io/") }
+    }
+}
+
+priv fn blizzard_db(items: [(str, str)]) -> std.bytes.Bytes {
+    let db = std.bytes.Bytes.new()
+    for (code, dir) in items {
+        let n = code.len() + dir.len() * 1 + 6
+        db.push_byte(10)
+        db.push_byte(n.to_u8())
+        db.push_byte(18)
+        db.push_byte(code.len().to_u8())
+        db.push_str(code)
+        db.push_byte(26)
+        db.push_byte((dir.len() + 2).to_u8())
+        db.push_byte(10)
+        db.push_byte(dir.len().to_u8())
+        db.push_str(dir)
+    }
+    db
+}
+
+test "Battle.net scan reads product.db and names unknown products by folder" {
+    provide { std.sys.MemFs } {
+        for d in ["B/Battle.net", "B/Diablo IV", "B/Some Game"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("B/Some Game/Some Game Launcher.exe", "x")?
+        let db = blizzard_db([("bna", "B/Battle.net"), ("fenris", "B/Diablo IV"), ("newthing", "B/Some Game"), ("pro", "B/Gone")])
+        std.sys.Fs.write("product.db", db.view_of().to_vec())?
+        let games = blizzard_scan("product.db")
+        assert games.len() == 2
+        assert games[0].name == "Diablo IV" && games[0].launch == .Exe { path: "B/Battle.net/Battle.net.exe", args: "--exec=\"launch Fen\"" }
+        assert games[1].name == "Some Game" && games[1].launch == .Exe { path: "B/Some Game/Some Game Launcher.exe", args: "" }
+    }
+}
+
+test "a damaged product.db never reads out of bounds" (seed: u64, mut random: std.Tape) {
+    let db = blizzard_db([("fenris", "B/Diablo IV"), ("pro", "B/Overwatch")])
+    let bytes = db.view_of().to_vec()
+    let at = random.pick(bytes.len())
+    bytes[at] = random.pick(256).to_u8()
+    let cut = random.pick(bytes.len() + 1)
+    assert blizzard_installs(bytes.view_of()[..cut]).len() <= bytes.len()
+}
+
+test "Epic manifests give games but not add-ons" {
+    let base = "\"AppName\":\"Fn\",\"DisplayName\":\"Fort\",\"CatalogNamespace\":\"ns\",\"CatalogItemId\":\"it\",\"InstallLocation\":\"C:\\\\G\",\"LaunchExecutable\":\"a/b.exe\",\"InstallSize\":5"
+    let .Some(g) = epic_game("{$base,\"MainGameAppName\":\"Fn\"}")? else { fail std.Malformed { at: 0 } }
+    assert g.launch == .Uri("com.epicgames.launcher://apps/ns%3Ait%3AFn?action=launch&silent=true")
+    assert g.icon == "C:/G/a/b.exe" && g.bytes == 5
+    assert epic_game("{$base,\"MainGameAppName\":\"Other\"}")? is .None
+    assert epic_game("{$base,\"bIsIncompleteInstall\":true}")? is .None
+}
+
+priv const EA_FILE: str = "<?xml version='1.0' encoding='utf-8'?><DiPManifest version=\"4.0\"><contentIDs><contentID>1026023</contentID><contentID> bf1_dd </contentID><contentID>1026023</contentID><contentID>x&amp;cmd=1</contentID></contentIDs><gameTitles><gameTitle locale=\"de_DE\">Falsch</gameTitle><gameTitle locale=\"en_US\">Battle &amp; Field™ 1</gameTitle></gameTitles><runtime><launcher uid=\"1\"><filePath>[HKEY_LOCAL_MACHINE\\SOFTWARE\\EA Games\\B\\Install Dir]bf1trial.exe</filePath><trial>1</trial></launcher><launcher uid=\"2\"><filePath>[HKEY_LOCAL_MACHINE\\SOFTWARE\\EA Games\\B\\Install Dir]bin\\bf1.exe</filePath><trial>0</trial></launcher></runtime></DiPManifest>"
+
+test "EA's installer data gives the name, program and launch link" {
+    let .Some(g) = ea_game(EA_FILE, "C:/G/B") else { fail std.Malformed { at: 0 } }
+    assert g.name == "Battle & Field 1" && g.key == "ea:1026023"
+    assert g.launch == .Uri("origin2://game/launch?offerIds=1026023,bf1_dd")
+    assert g.icon == "C:/G/B/bin/bf1.exe"
+    let .Some(old) = ea_game("<game><metadata><localeInfo locale=\"en_US\"><title>Old One</title></localeInfo></metadata><contentIDs><contentID>71715</contentID></contentIDs></game>", "C:/G/O") else { fail std.Malformed { at: 0 } }
+    assert old.name == "Old One" && old.icon == ""
+    let .Some(bare) = ea_game("<contentID>5</contentID><launcher><filePath>[x]../../evil.exe</filePath></launcher>", "C:/G/Some Game") else { fail std.Malformed { at: 0 } }
+    assert bare.name == "Some Game" && bare.icon == ""
+    assert ea_game("<DiPManifest><contentIDs/></DiPManifest>", "C:/G") is .None && ea_game("", "C:/G") is .None
+}
+
+test "EA's installer data can be UTF-16" {
+    let wide: Vec<u8> = [0xff, 0xfe]
+    for ch in ["<", "a", ">"] {
+        wide.push_str(ch)
+        wide.push(0)
+    }
+    for b in [0x22u8, 0x21, 0xe9, 0x00, 0x41] { wide.push(b) }
+    assert ea_text(wide.view_of()) == "<a>™é"
+    assert ea_text(std.bytes.of_str("é")) == "é" && ea_text([]) == ""
+}
+
+test "EA scan skips Steam's copies, repeats and folders without EA's file" {
+    provide { std.sys.MemFs } {
+        for d in ["P/EA Games/B", "L/steamapps/common/B", "E/Fort", "P/EA Games/Empty"] {
+            std.sys.Fs.make_dir_all("$d/__Installer")?
+            if !d.ends_with("Empty") { std.sys.write_text("$d/__Installer/installerdata.xml", EA_FILE.replace("1026023", "id${d.len()}"))? }
+        }
+        let have: Vec<Game> = [Game { key: "epic:Fort", source: .Epic, id: "Fort", name: "Fort", dir: "E/Fort" }]
+        let dirs = folders_in("P/EA Games")
+        for d in ["P\\EA Games\\B\\", "L\\steamapps\\common\\B", "e\\fort", "missing", ""] { dirs.push(d.clone()) }
+        let games = ea_scan(dirs, have)
+        assert games.len() == 1 && games[0].dir == "P/EA Games/B" && games[0].source == .Ea
+    }
+}
+
+test "damaged EA data never adds to the launch link" (seed: u64, mut random: std.Tape) {
+    let bytes = std.bytes.of_str(EA_FILE).view_of().to_vec()
+    for _ in 0..3 {
+        let at = random.pick(bytes.len())
+        bytes[at] = random.pick(256).to_u8()
+    }
+    let start = random.pick(8)
+    let xml = ea_text(bytes.view_of()[start..random.pick(bytes.len() - start) + start])
+    let start_link = "origin2://game/launch?offerIds="
+    let g = ea_game(xml, "C:/G") ?? Game { key: "", source: .Ea, id: "", name: "", launch: .Uri(start_link.clone()) }
+    let link = if g.launch is .Uri(uri) { uri.clone() } else { "" }
+    assert link.starts_with(start_link) && !link.contains("&") && !link.contains(" ")
+    assert !g.icon.contains("..")
+}
+
+test "Minecraft: Java Edition shows once a version is there, with the last time it was played" {
+    provide { std.sys.MemFs } {
+        let start = Launch.App { id: "P_1!Minecraft" }
+        assert minecraft_java("M", start, "") is .None
+        std.sys.Fs.make_dir_all("M/versions/1.21")?
+        std.sys.write_text("M/launcher_profiles.json", "{\"profiles\":{\"a\":{\"lastUsed\":\"1970-01-01T00:00:00.000Z\"},\"b\":{\"icon\":\"Grass\",\"lastUsed\":\"2024-02-29T00:01:05.435Z\"},\"c\":{}},\"version\":3}")?
+        let .Some(g) = minecraft_java("M", start, "") else { fail std.Malformed { at: 0 } }
+        assert g.played_at == 1_709_164_865 && g.launch == start && g.name == "Minecraft: Java Edition"
+        std.sys.write_text("M/launcher_profiles.json", "{\"profiles\":[")?
+        let .Some(worn) = minecraft_java("M", start, "") else { fail std.Malformed { at: 0 } }
+        assert worn.played_at == 0
+    }
+}
+
+test "the RSI Launcher's log names the folders the game was put in" {
+    let log = "{ \"[main] \": \"Installing Star Citizen LIVE 4 at C:\\\\Old\\\\StarCitizen (type: install)\" }\n[X::y] B:\\\\,B:\\\\My Games\\\\StarCitizen,B:\\\\My Games\\\\StarCitizen\\\\PTU\nfix-permission --path \\\"A:\\\\StarCitizen\\\"\nhttps://x.com/StarCitizenShip /StarCitizen"
+    let found = rsi_folders(log)
+    assert found.len() == 3
+    assert found[0] == "A:/StarCitizen" && found[1] == "B:/My Games/StarCitizen" && found[2] == "C:/Old/StarCitizen"
+    assert rsi_folders("").is_empty() && rsi_folders(":/StarCitizen").is_empty()
+}
+
+test "Star Citizen shows once all of it is there" {
+    provide { std.sys.MemFs } {
+        for dir in ["SC/LIVE", "SC/PTU", "SC/EPTU", "Old/LIVE"] { std.sys.Fs.make_dir_all(dir)? }
+        for dir in ["SC/LIVE", "SC/EPTU", "Old/LIVE"] {
+            std.sys.write_text("$dir/Data.p4k", "12345")?
+            std.sys.write_text("$dir/StarCitizen_Launcher.exe", "x")?
+        }
+        std.sys.write_text("SC/PTU/Data.p4k.part", "123")?
+        let games = rsi_games(["Nowhere", "SC", "SC", "Old"], "C:/RSI/RSI Launcher.exe")
+        games.sort_by { a, b => b.name.cmp(a.name) }
+        assert games.len() == 2
+        assert games[0].key == "rsi:EPTU" && games[0].name == "Star Citizen (EPTU)"
+        assert games[1].key == "rsi:LIVE" && games[1].name == "Star Citizen" && games[1].bytes == 5 && games[1].dir == "SC/LIVE"
+        assert remover(games[1], []) == games[1].launch && games[1].by_hand()
+    }
+}
+
+test "a wide picture is cut to the shape of a cover" {
+    let px: Vec<u8> = []
+    for y in 0..3u8 { for x in 0..6u8 { for b in [x, y, 0u8, 255u8] { px.push(b) } } }
+    let cut = upright_part(image.Image { w: 6, h: 3, pixels: px.clone() })
+    assert cut.w == 2 && cut.h == 3 && cut.pixels.len() == 24
+    assert cut.pixels[0] == 2 && cut.pixels[4] == 3 && cut.pixels[21] == 2
+    assert upright_part(image.Image { w: 3, h: 6, pixels: px.clone() }).w == 3
+}
+
+priv fn redirect(claimed: str, back: str, mode: str) -> str {
+    let s = "/auth/n0nce?"
+    push_param(mut s, "openid.mode", mode)
+    push_param(mut s, "openid.op_endpoint", OPENID)
+    push_param(mut s, "openid.claimed_id", claimed)
+    push_param(mut s, "openid.return_to", back)
+    push_param(mut s, "openid.signed", "signed,op_endpoint,claimed_id,identity,return_to")
+    push_param(mut s, "openid.sig", "a+b/c=")
+    s
+}
+
+test "sign-in accepts only a well-formed Steam redirect for this attempt" {
+    let me = "$OPENID_USER$ID"
+    let back = "http://127.0.0.1:5000/auth/n0nce"
+    let good = redirect(me, back, "id_res")
+    let .Some(c) = openid_claim(good, 5000, "n0nce") else { fail std.Malformed { at: 0 } }
+    assert c.id == ID
+    assert c.check.contains("openid.mode=check_authentication") && !c.check.contains("id_res")
+    assert c.check.contains("openid.sig=a%2Bb%2Fc%3D")
+    assert openid_claim(good, 5001, "n0nce") is .None
+    assert openid_claim(good, 5000, "other") is .None
+    assert openid_claim("$good&openid.mode=id_res", 5000, "n0nce") is .None
+    assert openid_claim(redirect("https://evil.example/openid/id/$ID", back, "id_res"), 5000, "n0nce") is .None
+    assert openid_claim(redirect("$OPENID_USER${ID}1", back, "id_res"), 5000, "n0nce") is .None
+    assert openid_claim(redirect(me, "http://evil.example/", "id_res"), 5000, "n0nce") is .None
+    assert openid_claim(redirect(me, back, "cancel"), 5000, "n0nce") is .None
+    assert openid_confirmed("ns:x\nis_valid:true\n") && !openid_confirmed("ns:x\nis_valid:false\n")
+}
+
+test "friends parse, sort by activity and offer the right join link" {
+    let json = "{\"response\":{\"players\":[{\"steamid\":\"$ID\",\"personaname\":\"zed\",\"personastate\":0},{\"steamid\":\"$ID\",\"personaname\":\"Bo\",\"personastate\":1},{\"steamid\":\"$ID\",\"personaname\":\"Al\",\"personastate\":1,\"gameid\":\"440\",\"gameextrainfo\":\"TF2\",\"lobbysteamid\":\"109\",\"gameserverip\":\"0.0.0.0:0\"}]}}"
+    let list = people(std.bytes.of_str(json))?
+    sort_friends(mut list)
+    assert list[0].name == "Al" && list[1].name == "Bo" && list[2].name == "zed"
+    assert join_link(list[0]) == "steam://joinlobby/440/109/$ID"
+    assert !list[1].joinable()
+    assert join_link(Friend { id: ID.clone(), name: "", server: "1.2.3.4:27015" }) == "steam://connect/1.2.3.4:27015"
+    assert join_link(Friend { id: ID.clone(), name: "", server: "1.2.3.4/+quit" }) == ""
+    assert invite_text(list[0]) == "Join me in TF2: steam://joinlobby/440/109/$ID"
+    assert invite_text(list[1]) == ""
+    assert friend_ids(std.bytes.of_str("{\"friendslist\":{\"friends\":[{\"steamid\":\"$ID\"},{\"steamid\":\"bad\"}]}}"))?.len() == 1
+}
+
+test "a private library is empty, not an error" {
+    assert owned_games(std.bytes.of_str("{\"response\":{}}"))?.is_empty()
+    let g = owned_games(std.bytes.of_str("{\"response\":{\"game_count\":1,\"games\":[{\"appid\":10,\"name\":\"CS\",\"playtime_forever\":90}]}}"))?
+    assert g.len() == 1 && g[0].minutes == 90 && !g[0].installed
+}
+
+test "store replies give lists, matches and items" {
+    let ids = list_ids(std.bytes.of_str("{\"items\":[{\"logo\":\"https://x/steam/apps/440/a.jpg?t=1\"},{\"logo\":\"https://x/steam/bundles/9/a.jpg\"},{\"logo\":\"https://x/steam/apps/440/b.jpg\"},{\"logo\":\"https://x/steam/apps/10/b.jpg\"}]}"))?
+    assert ids == [440, 10]
+    let found = "{\"items\":[{\"type\":\"app\",\"id\":5,\"name\":\"Overwatch 2 Pack\"},{\"type\":\"sub\",\"id\":7,\"name\":\"X\"},{\"type\":\"app\",\"id\":6,\"name\":\"Overwatch®\"}]}"
+    assert search_ids(std.bytes.of_str(found))? == [5, 6]
+    assert same_game(std.bytes.of_str(found), "OverWatch")? == 6
+    assert same_game(std.bytes.of_str(found), "Watch")? == 0 && same_game(std.bytes.of_str("{\"items\":[{\"id\":1,\"name\":\"™\"}]}"), "®")? == 0
+    let json = "{\"response\":{\"store_items\":[{\"success\":1,\"appid\":5,\"type\":4,\"name\":\"H &amp; K\",\"content_descriptorids\":[1,3],\"tags\":[{\"tagid\":19}],\"best_purchase_option\":{\"formatted_final_price\":\"$$7.49\",\"formatted_original_price\":\"$$14.99\",\"discount_pct\":50},\"assets\":{\"asset_url_format\":\"steam/apps/5/$${FILENAME}?t=2\",\"library_capsule\":\"c.jpg\"},\"screenshots\":{\"all_ages_screenshots\":[{\"filename\":\"steam/apps/5/ss.jpg\"}]}},{\"success\":2,\"appid\":6}]}}"
+    let items = store_items(std.bytes.of_str(json))?
+    assert items.len() == 1 && items[0].name == "H & K" && items[0].kind == 4 && items[0].adult
+    assert items[0].cover.ends_with("steam/apps/5/c.jpg?t=2") && items[0].hero == ""
+    assert price_text(items[0]) == "$$7.49" && items[0].percent_off == 50
+    assert shot_sized(items[0].shots[0], "600x338").ends_with("ss.600x338.jpg")
+    assert shot_sized("C:/me.jpg", "600x338") == "C:/me.jpg"
+    assert store_items(std.bytes.of_str("{\"response\":{}}"))?.is_empty()
+}
+
+test "Steam's files give the account, time played, screenshots and achievements" {
+    provide { std.sys.MemFs } {
+        let user = steam_userdata("S", ID)
+        assert user == "S/userdata/169802"
+        for d in ["S/config/avatarcache", "$user/config/librarycache", "$user/760/remote/10/screenshots/thumbnails"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("S/config/loginusers.vdf", "\"users\" { \"76561197960435531\" { \"PersonaName\" \"Old\" \"Timestamp\" \"900\" } \"$ID\" { \"PersonaName\" \"Me\" \"MostRecent\" \"1\" \"Timestamp\" \"5\" } }")?
+        std.sys.write_text("S/config/avatarcache/$ID.png", "x")?
+        let me = steam_profile("S")
+        assert me.id == ID && me.name == "Me" && me.avatar == "S/config/avatarcache/$ID.png"
+
+        std.sys.write_text("$user/config/localconfig.vdf", "\"UserLocalConfigStore\" { \"Software\" { \"Valve\" { \"Steam\" { \"apps\" { \"10\" { \"Playtime\" \"90\" \"LastPlayed\" \"70\" \"cloud\" { \"last_sync_state\" \"synchronized\" } } } } } } }")?
+        let games: Vec<Game> = [steam_game("10", "Ten"), steam_game("20", "Twenty")]
+        steam_played(mut games, user)
+        assert games[0].minutes == 90 && games[0].played_at == 70 && games[0].synced
+        assert games[1].minutes == 0 && !games[1].synced
+
+        for f in ["20240101120000_1.jpg", "20250101120000_1.jpg", "notes.txt"] { std.sys.write_text("$user/760/remote/10/screenshots/$f", "x")? }
+        std.sys.write_text("$user/config/librarycache/10.json", "[[\"news\",{\"data\":{}}],[\"achievements\",{\"data\":{\"nTotal\":3,\"nAchieved\":1,\"vecHighlight\":[{\"strID\":\"A\",\"strName\":\"First\",\"bAchieved\":true,\"rtUnlocked\":9,\"strImage\":\"https://x/a.jpg\"}],\"vecUnachieved\":[{\"strID\":\"B\",\"strName\":\"Next\",\"strImage\":\"file:x\"},{\"strID\":\"A\",\"strName\":\"First\"}]}}]]")?
+        let d = steam_detail(user, games[0])
+        assert d.shots.len() == 2 && d.shots[0].ends_with("20250101120000_1.jpg")
+        assert d.medals.total == 3 && d.medals.done == 1 && d.medals.list.len() == 2 && d.medals.list[1].icon == ""
+        assert d.medals.highlights() == [0, 1]
+        assert steam_detail(user, games[1]).medals.total == 0
+    }
+}
+
+test "Steam's log gives the running download and its speed" {
+    let log = "[2026-12-22 16:00:00] AppID 10 update started : download 1000/200000000, store 0/0\n[2026-12-22 16:01:00] Current download rate: 8.000 Mbps\n[2026-12-22 16:02:00] Current download rate: 16.500 Mbps\n"
+    let feed = read_feed(log)
+    assert feed.id == "10" && feed.total == 200_000_000
+    assert feed.speeds == [1_000_000, 2_062_500]
+    assert feed.done == 1000 + 60_000_000 + 123_750_000
+    assert read_feed("$log[2026-12-22 16:02:30] AppID 10 state changed : Fully Installed,\n").id == ""
+    assert read_feed("[x] AppID\nAppID 5 update started : download \n[2026-99-99 aa:bb:cc] Current download rate: z Mbps").id == ""
+
+    let one = Manifest { id: "10", name: "Ten", dir: "", flags: 1026, bytes: 0, played_at: 0, updated_at: 0, total: 0, done: 0 }
+    let two = Manifest { id: "20", name: "A", dir: "", flags: 1538, bytes: 0, played_at: 0, updated_at: 0, total: 100, done: 40 }
+    let ok = Manifest { id: "30", name: "B", dir: "", flags: 4, bytes: 9, played_at: 0, updated_at: 0, total: 0, done: 0 }
+    let list = pending([two, one, ok], feed)
+    assert list.len() == 2 && list[0].id == "10" && list[0].running && list[0].percent() == 91
+    assert list[1].paused && !list[1].running && list[1].percent() == 40
+}
+
+test "a damaged log or cache file is only ever empty" (seed: u64, mut random: std.Tape) {
+    let log = std.bytes.of_str("[2026-12-22 16:00:00] AppID 10 update started : download 1/2, store\n[2026-12-22 16:01:00] Current download rate: 8.000 Mbps\n").view_of().to_vec()
+    let at = random.pick(log.len())
+    log[at] = random.pick(256).to_u8()
+    let feed = read_feed(std.text.from_utf8_lossy(log.view_of()[..random.pick(log.len() + 1)]))
+    assert feed.speeds.len() <= 1
+    let json = std.bytes.of_str("[[\"achievements\",{\"data\":{\"nTotal\":1,\"vecHighlight\":[{\"strID\":\"A\",\"strName\":\"F\"}]}}]]").view_of().to_vec()
+    let where_to = random.pick(json.len())
+    json[where_to] = random.pick(256).to_u8()
+    let m = read_medals(json.view_of()) catch { std.json.Bad { .. } => Medals {} }
+    assert m.list.len() <= 1
+}
+
+test "drive sizes read well, and a nearly full drive is marked" {
+    assert size_text(2_000_398_934_016) == "1.8 TB"
+    assert size_text(1_099_511_627_776) == "1.0 TB"
+    assert size_text(999_653_638_144) == "931 GB"
+    assert Disk { letter: "C:", name: "", free: 99, total: 1000 }.low()
+    assert !Disk { letter: "C:", name: "", free: 100, total: 1000 }.low()
+}
+
+test "a tall backdrop is cut to a band, and a wide one is left alone" {
+    let pixels: Vec<u8> = []
+    for y in 0..100u32 { for _ in 0..800u32 { pixels.push(y.to_u8()) } }
+    let same = band(image.Image { w: 200, h: 100, pixels: pixels.clone() })
+    assert same.h == 100
+    let cut = band(image.Image { w: 100, h: 200, pixels: move pixels })
+    assert cut.w == 100 && cut.h == 36 && cut.pixels.len() == 100 * 36 * 4
+    assert cut.pixels[0] == 49
+}

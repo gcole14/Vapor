@@ -1,0 +1,298 @@
+/// One game's page.
+namespace vapor
+
+fn game_page(s: State, mut v: ui.View<Msg>, g: Game, full: f32) {
+    let h = std.num.max(std.num.min(full * 0.25, 430.0), 330.0)
+    let (name, edition) = split_title(g.name)
+    hero(s, mut v, "hero", hero_of(s, g), full, h) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(full), h: .Fixed(h), pad: ui.Insets { left: SIDE + 28.0, top: 30.0, right: SIDE, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { hover_opacity: .Some(0.7) })
+            v.row("back", ui.Box { w: .Hug, gap: 12.0, align: .Center, style: st }) { mut v =>
+                v.on_click(.Back)
+                sym(mut v, "i", I_BACK, 17.0, TEXT)
+                words(mut v, "t", if s.page == .Library { "Back to Library" } else { "Back to ${s.page.label()}" }, 16.0, REGULAR, TEXT)
+            }
+            v.spacer("g1", .Fill, .Fixed(22.0))
+            line(mut v, "name", name, full * 0.75, big_type(full), DISPLAY, TEXT)
+            if !edition.is_empty() { words(mut v, "edition", spaced(edition), 14.0, SEMI, TEXT) }
+            v.spacer("g2", .Fill, .Fixed(14.0))
+            played_line(s, mut v, g, true)
+            v.spacer("g3", .Fill, .Fixed(22.0))
+            v.row("do", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                play_button(s, mut v, g)
+                let loved = s.is_favourite(g.key)
+                icon_btn(mut v, "love", if loved { I_HEARTED } else { I_HEART }, "Favourite", .Plain, 48.0, .Favourite { key: g.key.clone() })
+                v.col("more", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), gap: 6.0 }) { mut v =>
+                    icon_btn(mut v, "b", I_MORE, "More", .Plain, 48.0, .Menu { which: .More })
+                    if s.menu == .More { menu_panel(mut v, "open", 220.0) { mut v => game_menu(mut v, g) } }
+                }
+            }
+        }
+    }
+    let w = full - (SIDE + 18.0) * 2.0
+    v.col("body", ui.Box { gap: 30.0, pad: ui.Insets.xy(SIDE + 18.0, 0.0) }) { mut v =>
+        tab_bar(s, mut v, g)
+        match s.tab {
+            .Overview => overview(s, mut v, g, w)
+            .Achievements => achievements_tab(s, mut v, g, w)
+            .Media => media_tab(s, mut v, g, w)
+            .Manage => manage_tab(s, mut v, g, w)
+        }
+    }
+}
+
+/// Capitals with room between them, the way editions are written under a title.
+fn spaced(text: str) -> str {
+    let out = ""
+    for ch in std.text.upper(text).chars() {
+        if !out.is_empty() { out.push(if ch == ' ' { "  " } else { "\u{2005}" }) }
+        if ch != ' ' { out.push_char(ch) }
+    }
+    out
+}
+
+fn game_menu(mut v: ui.View<Msg>, g: Game) {
+    let w: f32 = 220.0
+    let id = g.app()
+    if id != 0 { menu_row(mut v, "store", I_COMPASS, "Store page", "", false, w, .OpenOffer { id }) }
+    if g.installed && !g.dir.is_empty() { menu_row(mut v, "files", I_FOLDER, "Show files", "", false, w, .Folder { key: g.key.clone() }) }
+    menu_row(mut v, "manage", I_GEAR, "Manage", "", false, w, .OpenTab { tab: .Manage })
+    if g.remove != .Nothing { menu_row(mut v, "remove", I_TRASH, "Uninstall", "", false, w, .Remove { key: g.key.clone() }) }
+}
+
+/// Tabs with something behind them. Only Steam keeps achievements where Vapor can read them.
+fn tab_bar(s: State, mut v: ui.View<Msg>, g: Game) {
+    v.col("tabs", ui.Box {}) { mut v =>
+        v.row("row", ui.Box { gap: 34.0 }) { mut v =>
+            for t in TABS {
+                if g.app() == 0 && (t == .Achievements || t == .Media) { continue }
+                let here = s.tab == t
+                let st = v.style(ui.Style { hover_opacity: .Some(0.75) })
+                let mark = v.style(ui.Style { bg: .Some(if here { tone(CYAN) } else { ui.Color.clear() }), radius: 2.0 })
+                let face = if here { SEMI } else { REGULAR }
+                let wide = v.measure_text(t.label(), ui.Font.sized(17.0, face)) + 24.0
+                v.col(t.label(), ui.Box { w: .Fixed(wide), h: .Fixed(46.0), align: .Center, justify: .End, gap: 14.0, style: st }) { mut v =>
+                    v.on_click(.OpenTab { tab: t })
+                    words(mut v, "t", t.label(), 17.0, face, TEXT)
+                    v.rect("mark", ui.Box { h: .Fixed(4.0), style: mark })
+                }
+            }
+        }
+        rule(mut v, "line")
+    }
+}
+
+fn overview(s: State, mut v: ui.View<Msg>, g: Game, w: f32) {
+    let has_medals = s.detail.key == g.key && s.detail.medals.total > 0
+    let beside = has_medals && w >= 960.0
+    let side: f32 = if beside { w * 0.32 } else { w }
+    let main_w = if beside { w - side - 61.0 } else { w }
+    if beside {
+        v.row("top", ui.Box {}) { mut v =>
+            moments(s, mut v, g, main_w)
+            v.spacer("g1", .Fixed(30.0), .Fixed(1.0))
+            upright(mut v, "split", 260.0)
+            v.spacer("g2", .Fixed(30.0), .Fixed(1.0))
+            medal_summary(s, mut v, side)
+        }
+    } else {
+        moments(s, mut v, g, main_w)
+        if has_medals { medal_summary(s, mut v, side) }
+    }
+    if s.item(s.shop(g)) is .Some(i) {
+        if !i.about.is_empty() {
+            v.col("about", ui.Box { gap: 12.0, max_w: 860.0 }) { mut v =>
+                title(mut v, "t", "About")
+                prose(mut v, "p", i.about, 16.0, DIM)
+            }
+        }
+    }
+    invite_row(s, mut v, w)
+}
+
+fn moments(s: State, mut v: ui.View<Msg>, g: Game, w: f32) {
+    let (shots, mine) = media(s, g)
+    v.col("moments", ui.Box { w: .Fixed(w), gap: 20.0 }) { mut v =>
+        if shots.is_empty() {
+            facts(s, mut v, g)
+            return
+        }
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            title(mut v, "t", if mine { "Captured moments" } else { "Screenshots" })
+            v.space()
+            if shots.len() > 3 || mine { more_link(mut v, "all", "View all", .OpenTab { tab: .Media }) }
+        }
+        shot_grid(s, mut v, shots, std.num.min(shots.len(), 3), 3, w)
+    }
+}
+
+fn shot_grid(s: State, mut v: ui.View<Msg>, shots: Vec<str>, count: u64, cols: u64, w: f32) {
+    let gap: f32 = 12.0
+    let cw = (w - gap * (cols - 1).to_f32()) / cols.to_f32()
+    v.col("shots", ui.Box { gap }) { mut v =>
+        for r in 0..(count + cols - 1) / cols {
+            v.row_ix(r, ui.Box { gap }) { mut v =>
+                for c in 0..cols {
+                    let at = r * cols + c
+                    if at >= count { continue }
+                    let st = v.style(ui.Style { hover_opacity: .Some(0.85) })
+                    v.row_ix(c, ui.Box { w: .Fixed(cw), style: st }) { mut v =>
+                        v.on_click(.Zoom { src: shot_sized(shots[at], "1920x1080") })
+                        art(mut v, "art", s, shot_src(shots[at]), cw, cw * 0.5625, 11.0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn medal_summary(s: State, mut v: ui.View<Msg>, w: f32) {
+    let m = s.detail.medals
+    v.col("medals", ui.Box { w: .Fixed(w), gap: 18.0 }) { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            title(mut v, "t", "Achievements")
+            v.space()
+            words(mut v, "n", "${m.done} of ${m.total}", 16.0, REGULAR, TEXT)
+        }
+        meter(mut v, "bar", w, 8.0, m.done.to_f32() / m.total.to_f32())
+        v.spacer("gap", .Fill, .Fixed(2.0))
+        for n in m.highlights() { medal_row(s, mut v, n, m.list[n], w, 72.0) }
+    }
+}
+
+fn medal_row(s: State, mut v: ui.View<Msg>, ix: u64, m: Medal, w: f32, side: f32) {
+    v.row_ix(ix, ui.Box { w: .Fixed(w), gap: 20.0, align: .Center }) { mut v =>
+        let dull = v.style(ui.Style { opacity: if m.done { 1.0 } else { 0.45 } })
+        v.row("medal", ui.Box { w: .Fixed(side), style: dull }) { mut v => art(mut v, "icon", s, m.icon, side, side, 9.0) }
+        v.col("words", ui.Box { w: .Fixed(w - side - 20.0), gap: 5.0 }) { mut v =>
+            line(mut v, "name", m.name, w - side - 20.0, 18.0, SEMI, TEXT)
+            if !m.about.is_empty() { prose(mut v, "about", m.about, 15.0, DIM) }
+            words(mut v, "when", if m.done { "Unlocked ${s.when(m.at)}" } else { "Not unlocked yet" }, 13.0, REGULAR, FAINT)
+        }
+    }
+}
+
+fn achievements_tab(s: State, mut v: ui.View<Msg>, g: Game, w: f32) {
+    let m = s.detail.medals
+    if s.detail.key != g.key || m.total == 0 {
+        empty_state(mut v, "none", "No achievements to show", "Steam saves these on this PC once you've opened the game's page in Steam. Some games don't have any.")
+        return
+    }
+    v.col("sum", ui.Box { gap: 14.0, max_w: 700.0 }) { mut v =>
+        title(mut v, "t", "${m.done} of ${m.total} unlocked")
+        meter(mut v, "bar", std.num.min(w, 700.0), 8.0, m.done.to_f32() / m.total.to_f32())
+    }
+    let cols: u64 = if w >= 900.0 { 2 } else { 1 }
+    let cw = (w - 40.0 * (cols - 1).to_f32()) / cols.to_f32()
+    let count = std.num.min(m.list.len(), MOST_MEDALS)
+    v.col("list", ui.Box { gap: 24.0 }) { mut v =>
+        for r in 0..(count + cols - 1) / cols {
+            v.row_ix(r, ui.Box { gap: 40.0 }) { mut v =>
+                for c in 0..cols { if r * cols + c < count { medal_row(s, mut v, c, m.list[r * cols + c], cw, 64.0) } }
+            }
+        }
+    }
+    if m.list.len() < m.total {
+        v.row("rest", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            words(mut v, "t", "Steam keeps ${m.list.len()} of these on this PC.", 14.0, REGULAR, FAINT)
+            btn(mut v, "b", I_LINK, "See them all in Steam", .Plain, .SteamPage { path: "url/SteamIDAchievementsPage/${g.id}" })
+        }
+    }
+}
+
+fn media_tab(s: State, mut v: ui.View<Msg>, g: Game, w: f32) {
+    let (shots, mine) = media(s, g)
+    if shots.is_empty() {
+        empty_state(mut v, "none", "No pictures yet", "Screenshots you take with Steam while playing show up here.")
+        return
+    }
+    title(mut v, "t", if mine { "Captured moments" } else { "From the Steam store" })
+    if !mine { prose(mut v, "why", "You haven't taken any screenshots of this game with Steam yet.", 15.0, DIM) }
+    shot_grid(s, mut v, shots, std.num.min(shots.len(), MOST_SHOTS), if w >= 900.0 { 3 } else { 2 }, w)
+}
+
+fn fact(mut v: ui.View<Msg>, key: str, name: str, value: str) {
+    v.col(key, ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+        words(mut v, "n", name, 14.0, REGULAR, FAINT)
+        words(mut v, "v", value, 17.0, SEMI, TEXT)
+    }
+}
+
+fn facts(s: State, mut v: ui.View<Msg>, g: Game) {
+    v.row("facts", ui.Box { gap: 48.0 }) { mut v =>
+        fact(mut v, "from", "From", Source.label(g.source))
+        if g.bytes > 0 { fact(mut v, "size", "Size", size_text(g.bytes)) }
+        if g.updated_at > 0 { fact(mut v, "fresh", "Updated", s.when(g.updated_at)) }
+        fact(mut v, "state", "On this PC", if g.installed { "Installed" } else { "Not installed" })
+    }
+}
+
+@inline
+fn setting_row(mut v: ui.View<Msg>, key: str, name: str, about: str, w: f32, control: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fixed(w), align: .Center, pad: ui.Insets.xy(0.0, 18.0) }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(std.num.max(w - 340.0, w * 0.5)), gap: 6.0 }) { mut v =>
+            words(mut v, "name", name, 18.0, SEMI, TEXT)
+            if !about.is_empty() { prose(mut v, "about", about, 15.0, DIM) }
+        }
+        v.space()
+        control(mut v)
+    }
+}
+
+fn manage_tab(s: State, mut v: ui.View<Msg>, g: Game, w: f32) {
+    let rw = std.num.min(w, 1000.0)
+    v.col("manage", ui.Box { w: .Fixed(rw) }) { mut v =>
+        v.row("facts0", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 20.0 } }) { mut v => facts(s, mut v, g) }
+        if g.installed && !g.dir.is_empty() {
+            rule(mut v, "l1")
+            setting_row(mut v, "files", "Game files", g.dir, rw) { mut v => btn(mut v, "b", I_FOLDER, "Show files", .Plain, .Folder { key: g.key.clone() }) }
+        }
+        if g.source == .Steam && g.installed {
+            rule(mut v, "l2")
+            setting_row(mut v, "check", "Check for damaged files", "Steam checks every file and downloads the broken ones again.", rw) { mut v => btn(mut v, "b", I_CHECK, "Check files", .Plain, .AskSteam { what: "validate", id: g.id.clone() }) }
+        }
+        if g.installed {
+            rule(mut v, "l3")
+            if g.remove == .Nothing { setting_row(mut v, "remove", "Uninstall", "Vapor couldn't find this game's uninstaller. You can remove it in ${Source.label(g.source)}.", rw) { mut _v => {} } }
+            else { setting_row(mut v, "remove", "Uninstall", if g.bytes > 0 { "Frees about ${size_text(g.bytes)}. Vapor asks you to confirm first." } else { "Vapor asks you to confirm first." }, rw) { mut v => btn(mut v, "b", I_TRASH, "Uninstall", .Plain, .Remove { key: g.key.clone() }) } }
+        }
+        rule(mut v, "l4")
+        v.col("sets", ui.Box { gap: 12.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
+            words(mut v, "t", "Collections", 18.0, SEMI, TEXT)
+            for i in 0..s.saved.collections.len() {
+                let c = s.saved.collections[i]
+                v.row("c$i", ui.Box { w: .Fixed(420.0), h: .Fixed(38.0), gap: 14.0, align: .Center }) { mut v =>
+                    toggle(mut v, "in", s.in_collection(c.name, g.key), .InCollection { name: c.name.clone(), key: g.key.clone() })
+                    line(mut v, "n", c.name, 280.0, 16.0, REGULAR, TEXT)
+                    v.space()
+                    icon_btn(mut v, "drop", I_TRASH, "Delete ${c.name}", .Quiet, 34.0, .DropCollection { name: c.name.clone() })
+                }
+            }
+            new_collection_field(s, mut v, 420.0, g.key)
+        }
+    }
+}
+
+fn invite_row(s: State, mut v: ui.View<Msg>, w: f32) {
+    if !s.friends.any({ f => f.online() }) { return }
+    let cols = std.num.max((w / 226.0).to_u64(), 1)
+    let st = v.style(ui.Style { bg: .Some(tone(CARD)), hover_bg: .Some(tone(RAISED)), radius: 10.0, border_w: 1.0, border: .Some(tone(LINE)), pad: ui.Insets.all(10.0) })
+    v.col("invite", ui.Box { gap: 16.0 }) { mut v =>
+        v.row("head", ui.Box { gap: 14.0, align: .Baseline }) { mut v =>
+            title(mut v, "t", "Invite a friend")
+            words(mut v, "n", "Copies an invite and opens your Steam chat", 14.0, REGULAR, FAINT)
+        }
+        v.row("friends", ui.Box { gap: 12.0 }) { mut v =>
+            let n: u64 = 0
+            for f in s.friends {
+                if !f.online() || n >= cols { continue }
+                v.row_ix(n, ui.Box { w: .Fixed(214.0), gap: 12.0, align: .Center, style: st }) { mut v =>
+                    v.on_click(.Invite { id: f.id.clone() })
+                    face(s, mut v, "face", f.avatar, f.name, 36.0, .None, CARD)
+                    line(mut v, "name", f.name, 140.0, 15.0, MEDIUM, TEXT)
+                }
+                n += 1
+            }
+        }
+    }
+}

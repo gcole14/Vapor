@@ -1,0 +1,165 @@
+/// Settings, in sections.
+namespace vapor
+
+pub const VERSION: str = "0.6.0"
+
+fn section_icon(x: Section) -> str {
+    match x {
+        .General => I_GEAR
+        .Appearance => I_SCREEN
+        .Library => I_LIBRARY
+        .Downloads => I_DOWNLOAD
+        .Notifications => I_BELL
+        .Privacy => I_SHIELD
+        .About => I_INFO
+    }
+}
+
+fn settings_page(s: State, mut v: ui.View<Msg>, full: f32) {
+    let side: f32 = if full >= 1000.0 { 266.0 } else { 200.0 }
+    let w = full - side - SIDE * 2.0 - 110.0
+    v.col("body", ui.Box { pad: ui.Insets { left: SIDE + 24.0, top: 38.0, right: SIDE + 24.0, bottom: 0.0 } }) { mut v =>
+        words(mut v, "t", "Settings", 40.0, DISPLAY, TEXT)
+        v.spacer("gap", .Fill, .Fixed(28.0))
+        v.row("cols", ui.Box {}) { mut v =>
+            v.col("list", ui.Box { w: .Fixed(side), gap: 6.0 }) { mut v =>
+                for x in SECTIONS {
+                    let here = x == s.section
+                    let st = v.style(ui.Style { bg: .Some(fade(0x303237, if here { 1.0 } else { 0.0 })), hover_bg: .Some(tone(if here { 0x303237 } else { RAISED })), radius: 9.0, pad: ui.Insets.xy(20.0, 0.0) })
+                    v.row(x.label(), ui.Box { h: .Fixed(54.0), gap: 22.0, align: .Center, style: st }) { mut v =>
+                        v.on_click(.OpenSection { section: x })
+                        sym(mut v, "i", section_icon(x), 22.0, TEXT)
+                        words(mut v, "t", x.label(), 17.0, REGULAR, TEXT)
+                    }
+                }
+            }
+            v.spacer("g1", .Fixed(30.0), .Fixed(1.0))
+            upright(mut v, "split", 520.0)
+            v.spacer("g2", .Fixed(36.0), .Fixed(1.0))
+            v.col("page", ui.Box { w: .Fixed(w) }) { mut v =>
+                words(mut v, "t", s.section.label(), 30.0, BOLD, TEXT)
+                v.spacer("gap", .Fill, .Fixed(10.0))
+                match s.section {
+                    .General => general_section(s, mut v, w)
+                    .Appearance => appearance_section(s, mut v, w)
+                    .Library => library_section(s, mut v, w)
+                    .Downloads => setting_row(mut v, "where", "Download settings", "Steam decides where games go, how fast they download and when they update.", w) { mut v => btn(mut v, "b", I_LINK, "Open in Steam", .Plain, .SteamPage { path: "settings/downloads" }) }
+                    .Notifications => {
+                        setting_row(mut v, "friends", "Friends", "Tell me when a friend starts playing a game.", w) { mut v => toggle(mut v, "b", s.saved.notice_friends, .NoticeFriends) }
+                        rule(mut v, "l1")
+                        setting_row(mut v, "downloads", "Downloads", "Tell me when a game is ready to play.", w) { mut v => toggle(mut v, "b", s.saved.notice_downloads, .NoticeDownloads) }
+                    }
+                    .Privacy => privacy_section(s, mut v, w)
+                    .About => about_section(s, mut v, w)
+                }
+            }
+        }
+    }
+}
+
+fn general_section(s: State, mut v: ui.View<Msg>, w: f32) {
+    let cw = std.num.min(w * 0.4, 320.0)
+    setting_row(mut v, "language", "Language", "Vapor only speaks English for now.", w) { mut v =>
+        chooser(s, mut v, "c", "English (US)", .Language, cw) { mut v => menu_row(mut v, "en", I_CHECK, "English (US)", "", true, cw, .CloseMenu) }
+    }
+    rule(mut v, "l1")
+    setting_row(mut v, "start", "Startup page", "Choose which page to open when Vapor starts.", w) { mut v =>
+        chooser(s, mut v, "c", s.saved.start, .Startup, cw) { mut v =>
+            for p in PAGES { menu_row(mut v, p.label(), page_icon(p), p.label(), "", s.saved.start == p.label(), cw, .StartWith { page: p }) }
+        }
+    }
+    rule(mut v, "l2")
+    setting_row(mut v, "boot", "Launch Vapor on startup", "Automatically start Vapor when you sign in to your computer.", w) { mut v => toggle(mut v, "b", s.autostart, .Autostart) }
+    rule(mut v, "l3")
+    setting_row(mut v, "tray", "Minimize to system tray", "Keep Vapor running in the background when you close the window.", w) { mut v => toggle(mut v, "b", s.saved.tray, .Tray) }
+    rule(mut v, "l4")
+    setting_row(mut v, "overlay", "In-game overlay", "Steam's overlay already gives you friends and chat inside your games, so Vapor uses that one.", w) { mut v => btn(mut v, "b", I_LINK, "Overlay settings", .Plain, .SteamPage { path: "settings/ingame" }) }
+}
+
+fn appearance_section(s: State, mut v: ui.View<Msg>, w: f32) {
+    setting_row(mut v, "covers", "Cover size", "How large games are in your library.", w) { mut v =>
+        v.row("sizes", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+            for n in 0..3u64 {
+                let name = if n == 0 { "Small" } else if n == 1 { "Medium" } else { "Large" }
+                btn(mut v, name, "", name, if s.saved.covers == n { .Bright } else { .Plain }, .Covers { size: n })
+            }
+        }
+    }
+    rule(mut v, "l1")
+    setting_row(mut v, "view", "Library view", "Show games as covers or as a list.", w) { mut v =>
+        v.row("views", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+            btn(mut v, "grid", I_GRID, "Covers", if s.saved.listed { .Plain } else { .Bright }, .Listed { on: false })
+            btn(mut v, "list", I_LIST, "List", if s.saved.listed { .Bright } else { .Plain }, .Listed { on: true })
+        }
+    }
+}
+
+fn library_section(s: State, mut v: ui.View<Msg>, w: f32) {
+    setting_row(mut v, "installed", "Installed games only", "Hide games you own but haven't installed.", w) { mut v => toggle(mut v, "b", s.saved.installed_only, .InstalledOnly) }
+    rule(mut v, "l1")
+    v.col("found", ui.Box { gap: 14.0, pad: ui.Insets.xy(0.0, 22.0) }) { mut v =>
+        words(mut v, "t", "Games on this PC", 18.0, SEMI, TEXT)
+        for source in SOURCES {
+            let n: u64 = 0
+            for g in s.local { if g.source == source { n += 1 } }
+            let name = Source.label(source)
+            v.row(name, ui.Box { w: .Fixed(340.0) }) { mut v =>
+                words(mut v, "n", name, 16.0, REGULAR, TEXT)
+                v.space()
+                words(mut v, "c", if n == 0 { "None found" } else { plural(n, "game", "games") }, 16.0, REGULAR, if n == 0 { FAINT } else { DIM })
+            }
+        }
+        v.spacer("gap", .Fill, .Fixed(2.0))
+        btn(mut v, "scan", I_REFRESH, "Look again", .Plain, .Rescan)
+    }
+}
+
+fn privacy_section(s: State, mut v: ui.View<Msg>, w: f32) {
+    if s.signed_in() {
+        let who = if s.saved.name.is_empty() { "Signed in as ${s.saved.steam_id}." } else { "Signed in as ${s.saved.name}." }
+        setting_row(mut v, "steam", "Steam account", who, w) { mut v => btn(mut v, "b", "", "Sign out", .Plain, .SignOut) }
+    } else {
+        setting_row(mut v, "steam", "Steam account", "You sign in on Steam's own page. Vapor never sees your password.", w) { mut v => sign_in_button(s, mut v) }
+    }
+    rule(mut v, "l1")
+    if s.has_key() {
+        setting_row(mut v, "key", "Steam Web API key", "Saved. Windows encrypts it for your account, and Vapor only sends it to Steam.", w) { mut v => btn(mut v, "b", "", "Remove key", .Plain, .ForgetKey) }
+    } else {
+        v.col("key", ui.Box { gap: 12.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
+            words(mut v, "t", "Steam Web API key", 18.0, SEMI, TEXT)
+            prose(mut v, "why", "Steam needs this key to share your friends list and the games you own but haven't installed. Windows encrypts it for your account, and Vapor only sends it to Steam.", 15.0, DIM)
+            let st = v.style(ui.Style { bg: .Some(tone(0x0E1013)), radius: 9.0, border_w: 1.0, border: .Some(tone(RIM)), color: .Some(tone(TEXT)), caret_ink: .Some(tone(CYAN)), font: ui.Font.sized(15.0, REGULAR), pad: ui.Insets.xy(14.0, 8.0) })
+            v.row("add", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.field("field", "Paste your key", s.key_draft, ui.FieldSpec { w: .Fixed(std.num.min(w - 230.0, 380.0)), h: .Fixed(38.0), style: st }) { move t => .KeyDraft { text: move t } }
+                v.on_key(.Enter, ui.Mods {}, .SaveKey)
+                btn(mut v, "save", "", "Save key", .Primary, .SaveKey)
+                btn(mut v, "get", I_LINK, "Get a key", .Quiet, .OpenKeyPage)
+            }
+            words(mut v, "tip", "On Steam's page, any domain name works. Use localhost if you don't have one.", 13.0, REGULAR, FAINT)
+        }
+    }
+    rule(mut v, "l2")
+    setting_row(mut v, "art", "Saved artwork", "Covers Vapor downloaded are kept on this PC so they load quickly.", w) { mut v => btn(mut v, "b", I_TRASH, "Clear artwork", .Plain, .ClearArt) }
+    rule(mut v, "l3")
+    v.col("sent", ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, 20.0), max_w: 720.0 }) { mut v =>
+        words(mut v, "t", "What leaves this PC", 18.0, SEMI, TEXT)
+        prose(mut v, "p", "Vapor asks Steam about the games it shows, so Steam sees which ones those are. Artwork for Riot games comes from Riot, for Minecraft from Microsoft, and for Star Citizen from Roberts Space Industries. The Messages page shows Steam's own chat page, and Vapor doesn't read what is in it. Every few minutes Vapor asks GitHub whether there is a newer version. Nothing is sent anywhere else.", 15.0, DIM)
+    }
+}
+
+fn about_section(s: State, mut v: ui.View<Msg>, w: f32) {
+    v.col("about", ui.Box { gap: 12.0, pad: ui.Insets.xy(0.0, 18.0), max_w: std.num.min(w, 720.0) }) { mut v =>
+        let state = if s.update is .Some(r) { "Vapor ${r.version} is ready to install." } else if s.checking() { "Looking for a newer version…" } else { "Vapor looks for a newer version every few minutes." }
+        setting_row(mut v, "version", "Vapor $VERSION", state, std.num.min(w, 720.0)) { mut v =>
+            v.row("do", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                if s.update is .Some(r) {
+                    btn(mut v, "new", I_LINK, "What's new", .Quiet, .OpenPage { url: notes_url(r.version) })
+                    btn(mut v, "go", I_REFRESH, update_label(s, true), .Primary, .Update)
+                } else { btn(mut v, "check", I_REFRESH, "Check now", .Plain, .CheckUpdate) }
+            }
+        }
+        prose(mut v, "p", "One library for your Steam, Riot, Battle.net, Epic, EA, Minecraft and RSI games.", 16.0, DIM)
+        prose(mut v, "f", "The typeface is Inter by The Inter Project Authors, under the SIL Open Font License.", 14.0, FAINT)
+        prose(mut v, "l", "Vapor isn't made by or connected to Valve, Riot Games, Blizzard Entertainment, Epic Games, Electronic Arts, Mojang, Microsoft or Cloud Imperium Games.", 14.0, FAINT)
+    }
+}

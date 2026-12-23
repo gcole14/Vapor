@@ -1,0 +1,203 @@
+/// Steam sign-in, friends and library requests, and the links that join or invite.
+///
+/// Requests are built and replies are read here. Sending them is the host's job.
+namespace vapor
+
+priv const OPENID: str = "https://steamcommunity.com/openid/login"
+priv const OPENID_USER: str = "https://steamcommunity.com/openid/id/"
+priv const API: str = "https://api.steampowered.com"
+
+// ------------------------------------------------------------------------------ sign-in
+
+priv fn auth_return(port: u32, nonce: str) -> str { "http://127.0.0.1:$port/auth/$nonce" }
+
+priv fn push_param(mut s: str, key: str, value: str) {
+    if !s.is_empty() && !s.ends_with("?") { s.push("&") }
+    std.enc.push_percent(mut s, key, .Component)
+    s.push("=")
+    std.enc.push_percent(mut s, value, .Component)
+}
+
+/// Steam's own sign-in page. Vapor never sees the password, only the Steam ID that comes back.
+pub fn openid_url(port: u32, nonce: str) -> str {
+    let s = "$OPENID?"
+    push_param(mut s, "openid.ns", "http://specs.openid.net/auth/2.0")
+    push_param(mut s, "openid.mode", "checkid_setup")
+    push_param(mut s, "openid.return_to", auth_return(port, nonce))
+    push_param(mut s, "openid.realm", "http://127.0.0.1:$port/")
+    push_param(mut s, "openid.identity", "http://specs.openid.net/auth/2.0/identifier_select")
+    push_param(mut s, "openid.claimed_id", "http://specs.openid.net/auth/2.0/identifier_select")
+    s
+}
+
+pub fn is_steam_id(s: str) -> bool {
+    if s.len() != 17 { return false }
+    for b in std.bytes.of_str(s) { if b < '0' || b > '9' { return false } }
+    true
+}
+
+/// What to ask Steam before trusting a redirect, and who it claims signed in.
+pub struct Claim {
+    pub id: str
+    pub check: str
+}
+
+/// Checks everything about a redirect that can be checked locally. Steam must still confirm
+/// `check` by POST, because anyone can open a link to this address.
+pub fn openid_claim(target: str, port: u32, nonce: str) -> Option<Claim> {
+    let want = "/auth/$nonce?"
+    if nonce.is_empty() || !target.starts_with(want) { return .None }
+    let fields: Map<str, str> = Map.new()
+    let check = ""
+    let query = target[want.len()..].clone()
+    for pair in query.split("&") {
+        let eq = pair.find("=") ?? pair.len()
+        let key = ""
+        let value = ""
+        std.enc.push_percent_decode_form_lossy(mut key, pair[..eq])
+        if eq < pair.len() { std.enc.push_percent_decode_form_lossy(mut value, pair[eq + 1..]) }
+        // A repeated field could be checked here with one value and by Steam with the other.
+        if fields.contains(key) { return .None }
+        push_param(mut check, key, if key == "openid.mode" { "check_authentication" } else { value })
+        fields.insert(move key, move value)
+    }
+    let mode = fields.get_cloned("openid.mode") ?? ""
+    let endpoint = fields.get_cloned("openid.op_endpoint") ?? ""
+    let back = fields.get_cloned("openid.return_to") ?? ""
+    let claimed = fields.get_cloned("openid.claimed_id") ?? ""
+    let signed = (fields.get_cloned("openid.signed") ?? "").split(",")
+    if mode != "id_res" || endpoint != OPENID || back != auth_return(port, nonce) || !claimed.starts_with(OPENID_USER) { return .None }
+    if !signed.contains("claimed_id") || !signed.contains("return_to") || !signed.contains("op_endpoint") { return .None }
+    let id = claimed[OPENID_USER.len()..].clone()
+    if !is_steam_id(id) { return .None }
+    .Some(Claim { id: move id, check: move check })
+}
+
+pub fn openid_endpoint() -> str { OPENID }
+
+pub fn openid_confirmed(reply: str) -> bool { reply.lines().contains("is_valid:true") }
+
+// --------------------------------------------------------------------------------- web api
+
+pub fn is_api_key(s: str) -> bool {
+    if s.len() != 32 { return false }
+    for b in std.bytes.of_str(s) {
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F') { return false }
+    }
+    true
+}
+
+pub fn friends_url(key: str, id: str) -> str {
+    "$API/ISteamUser/GetFriendList/v1/?key=$key&steamid=$id&relationship=friend"
+}
+
+/// Steam answers at most 100 ids at a time.
+pub fn people_url(key: str, ids: [str]) -> str {
+    let s = "$API/ISteamUser/GetPlayerSummaries/v2/?key=$key&steamids="
+    for i in 0..ids.len() {
+        if i > 0 { s.push(",") }
+        s.push(ids[i])
+    }
+    s
+}
+
+pub fn owned_url(key: str, id: str) -> str {
+    "$API/IPlayerService/GetOwnedGames/v1/?key=$key&steamid=$id&include_appinfo=1&include_played_free_games=1"
+}
+
+pub fn friend_ids(json: [u8]) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let list = std.json.Cursor.new(json).field("friendslist")?.field("friends")?
+    while list.next_elem()? is .Some(f) {
+        let id = f.str_or("steamid", "")?
+        if is_steam_id(id) { out.push(move id) }
+    }
+    out
+}
+
+pub fn people(json: [u8]) -> Vec<Friend> fails { std.json.Bad } {
+    let out: Vec<Friend> = []
+    let list = std.json.Cursor.new(json).field("response")?.field("players")?
+    while list.next_elem()? is .Some(p) {
+        let server = p.str_or("gameserverip", "")?
+        let app = p.str_or("gameid", "")?
+        let game = p.str_or("gameextrainfo", "")?
+        if game.is_empty() && !app.is_empty() { game = "A game" }
+        out.push(Friend {
+            id: p.str_or("steamid", "")?
+            name: p.str_or("personaname", "Unknown")?
+            avatar: p.str_or("avatarfull", "")?
+            state: p.u64_or("personastate", 0)?
+            seen_at: p.u64_or("lastlogoff", 0)?
+            game: move game
+            app: move app
+            server: if server.starts_with("0.0.0.0") { "" } else { move server }
+            lobby: p.str_or("lobbysteamid", "")?
+        })
+    }
+    out
+}
+
+/// In a game first, then online, then whoever was on last, then by name.
+pub fn sort_friends(mut list: Vec<Friend>) {
+    list.sort_by { a, b =>
+        let ra: u64 = if a.playing() { 0 } else if a.online() { 1 } else { 2 }
+        let rb: u64 = if b.playing() { 0 } else if b.online() { 1 } else { 2 }
+        if ra != rb { ra.cmp(rb) } else if ra == 2 && a.seen_at != b.seen_at { b.seen_at.cmp(a.seen_at) } else { std.text.lower(a.name).cmp(std.text.lower(b.name)) }
+    }
+}
+
+pub fn owned_games(json: [u8]) -> Vec<Game> fails { std.json.Bad } {
+    let out: Vec<Game> = []
+    let reply = std.json.Cursor.new(json).field("response")?
+    // Steam leaves `games` out when the profile's game details are private.
+    if reply.opt_field("games")? is .Some(list) {
+        while list.next_elem()? is .Some(g) {
+            let id = "${g.u64_or("appid", 0)?}"
+            let name = g.str_or("name", "")?
+            if name.is_empty() { continue }
+            let game = steam_game(id, name)
+            game.installed = false
+            game.launch = .Uri("steam://install/$id")
+            game.minutes = g.u64_or("playtime_forever", 0)?
+            game.played_at = g.u64_or("rtime_last_played", 0)?
+            out.push(move game)
+        }
+    }
+    out
+}
+
+// ----------------------------------------------------------------------------------- links
+
+priv fn digits(s: str) -> bool {
+    if s.is_empty() || s.len() > 20 { return false }
+    for b in std.bytes.of_str(s) { if b < '0' || b > '9' { return false } }
+    true
+}
+
+/// `1.2.3.4:27015` and nothing that could add to a steam:// link.
+priv fn is_address(s: str) -> bool {
+    if s.is_empty() || s.len() > 21 { return false }
+    for b in std.bytes.of_str(s) { if !(b >= '0' && b <= '9' || b == '.' || b == ':') { return false } }
+    true
+}
+
+/// The link that joins this person's lobby or server, or "" when their game isn't joinable.
+pub fn join_link(f: Friend) -> str {
+    if digits(f.app) && digits(f.lobby) && f.lobby != "0" && is_steam_id(f.id) {
+        return "steam://joinlobby/${f.app}/${f.lobby}/${f.id}"
+    }
+    if is_address(f.server) { return "steam://connect/${f.server}" }
+    ""
+}
+
+/// What to send a friend. Steam has no public call for sending a game invite, so Vapor hands
+/// over the same join link the client uses, or the store page when there is no lobby to join.
+pub fn invite_text(me: Friend) -> str {
+    let link = join_link(me)
+    if !link.is_empty() { return "Join me in ${me.game}: $link" }
+    if me.playing() && digits(me.app) { return "I'm playing ${me.game}. Want to join? https://store.steampowered.com/app/${me.app}" }
+    ""
+}
+
+pub fn chat_link(f: Friend) -> str { if is_steam_id(f.id) { "steam://friends/message/${f.id}" } else { "" } }
