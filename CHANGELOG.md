@@ -1,5 +1,11 @@
 # What's new
 
+## 0.9.0
+
+- The library has a new view, **Mosaic**, that shows all your installed games at once. The ones you play most are large and in the middle, the rest smaller and around them. Choose it next to Covers and List, or in **Settings › Appearance**.
+- Covers in the library now have the game's title below them.
+- Vapor can install, update and start **Boys Night**, a private game. Nothing about it shows unless it is installed or you enter its server's address in **Settings › Library**.
+
 ## 0.8.0
 
 - Vapor now alerts you when an installed game has an update waiting (for Steam, Battle.net and Minecraft: Java Edition), and clicking the notification opens **Downloads**.

@@ -54,6 +54,7 @@ fn page_view(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
         else if s.page == .Discover && s.offer != 0 { "offer${s.offer}" }
         else if s.page == .Discover && s.open_shelf is .Some(_) { "shelf" }
         else if s.page == .News { "news${s.news_tab.label()}" }
+        else if s.page == .Library && s.saved.mosaic { "mosaic" }
         else if s.page == .Settings { "settings${s.section.label()}" }
         else { s.page.label() }
     v.scroll(key, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FOOT } }) { mut v =>

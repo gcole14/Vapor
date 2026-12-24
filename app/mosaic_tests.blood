@@ -1,0 +1,72 @@
+namespace vapor
+
+priv fn tile_far(t: Tile, m: Mosaic) -> f32 {
+    let x = (t.col * 2 + t.side).to_f32() / m.cols.to_f32() - 1.0
+    let y = (t.row * 2 + t.side).to_f32() / m.rows.to_f32() - 1.0
+    x * x + y * y
+}
+
+test "a mosaic shows every game inside its space, without overlap, large ones in the middle" {
+    for (count, w, h) in [(1u64, 1360.0f32, 560.0f32), (3u64, 1360.0f32, 560.0f32), (25u64, 1360.0f32, 560.0f32), (25u64, 680.0f32, 300.0f32), (60u64, 1800.0f32, 900.0f32), (180u64, 680.0f32, 300.0f32)] {
+        let s = State.new()
+        for n in 0..count {
+            let g = steam_game("${n + 1}", "Game $n")
+            g.minutes = (count - n) * 10
+            s.local.push(move g)
+        }
+        rebuild(mut s)
+        let list = mosaic_games(s)
+        let m = mosaic_fit(mosaic_sides(s, list), w, h, 8.0)
+        assert list.len() == count && m.tiles.len() == count && s.games[list[0]].minutes == count * 10
+        assert m.cols.to_f32() * (m.w + 8.0) - 8.0 <= w + 0.1 && m.rows.to_f32() * (m.h + 8.0) - 8.0 <= h + 0.1
+        let cells: Vec<u64> = []
+        for t in m.tiles {
+            assert t.col + t.side <= m.cols && t.row + t.side <= m.rows
+            for r in t.row..t.row + t.side { for c in t.col..t.col + t.side {
+                assert !cells.contains(r * m.cols + c)
+                cells.push(r * m.cols + c)
+            } }
+        }
+        for n in 1..count {
+            assert m.tiles[n].side <= m.tiles[n - 1].side && tile_far(m.tiles[0], m) <= tile_far(m.tiles[n], m)
+        }
+    }
+}
+
+test "the mosaic ranks by time played, or by starts where nobody keeps the time" {
+    let s = State.new()
+    s.now = 500
+    let much = steam_game("1", "Much")
+    much.minutes = 150
+    let little = steam_game("2", "Little")
+    little.minutes = 30
+    let away = steam_game("3", "Away")
+    away.minutes = 9000
+    away.installed = false
+    s.local = [move little, move much, move away, steam_game("4", "Never"), Game { key: "riot:x", source: .Riot, id: "x", name: "Riot", launch: .Exe { path: "C:/r.exe", args: "" } }]
+    rebuild(mut s)
+    update(mut s, .Play { key: "riot:x" })
+    update(mut s, .Play { key: "riot:x" })
+    let names: Vec<str> = []
+    for i in mosaic_games(s) { names.push(s.games[i].name.clone()) }
+    assert names == ["Much", "Riot", "Little", "Never"] && s.saved.started[0].count == 2
+    let sides = mosaic_sides(s, mosaic_games(s))
+    assert sides[0] == 4 && sides[3] == 1
+    update(mut s, .Play { key: "riot:x" })
+    assert s.games[mosaic_games(s)[0]].name == "Riot"
+    update(mut s, .Filter { source: .Some(.Steam) })
+    assert mosaic_games(s).len() == 3
+    // Starts saved before Vapor counted them are worth one.
+    assert std.json.decode<Started>("{\"key\":\"a\",\"at\":5}")?.count == 1
+}
+
+test "the library shows one view at a time" {
+    let s = State.new()
+    update(mut s, .Mosaic)
+    assert s.saved.mosaic && s.acts == [.Save]
+    update(mut s, .Listed { on: true })
+    assert !s.saved.mosaic && s.saved.listed
+    update(mut s, .Mosaic)
+    update(mut s, .Listed { on: false })
+    assert !s.saved.mosaic && !s.saved.listed
+}

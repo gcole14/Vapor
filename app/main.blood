@@ -66,6 +66,7 @@ pub fn main() -> u8 {
             act(mut s, at)
             tend_chat(mut s, mut titles)
             watch_disks(mut s)
+            tend_night(mut s)
             if tend_update(mut s, at) { r.request_quit() }
 
             let _ = HostSys.tray(if s.saved.tray { 1 } else { 0 })

@@ -55,19 +55,21 @@ typedef struct Request {
     uint8_t        *out;
     size_t          out_len;
     uint32_t        status; // 0 when the request never got an HTTP response
+    HINTERNET       session;
     struct Request *next;
 } Request;
 
 static SRWLOCK             g_done_lock = SRWLOCK_INIT;
 static Request            *g_done;
 static HINTERNET           g_session;
+static HINTERNET           g_direct; // for a private server
 static PTP_POOL            g_pool;
 static TP_CALLBACK_ENVIRON g_pool_env;
 
 static void request_free(Request *r) {
     if (!r) return;
     if (r->body) SecureZeroMemory(r->body, r->body_len);
-    if (r->url) SecureZeroMemory(r->url, wcslen(r->url) * sizeof(wchar_t)); // may hold an API key
+    if (r->url) SecureZeroMemory(r->url, wcslen(r->url) * sizeof(wchar_t)); // may hold an API key or a private address
     free(r->url);
     free(r->body);
     free(r->out);
@@ -100,7 +102,7 @@ static void http_perform(Request *r) {
                          .dwUrlPathLength = (DWORD)-1, .dwExtraInfoLength = (DWORD)-1 };
     if (!WinHttpCrackUrl(r->url, 0, 0, &u) || u.nScheme != INTERNET_SCHEME_HTTPS) return;
 
-    HINTERNET conn = WinHttpConnect(g_session, host, u.nPort, 0);
+    HINTERNET conn = WinHttpConnect(r->session, host, u.nPort, 0);
     if (!conn) return;
     // lpszUrlPath points into r->url and runs through the query string.
     HINTERNET req = WinHttpOpenRequest(conn, r->body ? L"POST" : L"GET",
@@ -151,12 +153,43 @@ static void CALLBACK http_worker(PTP_CALLBACK_INSTANCE inst, void *ctx) {
     ReleaseSRWLockExclusive(&g_done_lock);
 }
 
+static DWORD WINAPI direct_worker(void *ctx) {
+    http_worker(NULL, ctx);
+    return 0;
+}
+
+// Starts a GET to a private server. It gives up sooner than other requests, never goes through a
+// proxy and never follows a redirect. It has a thread of its own, so that it doesn't wait behind
+// artwork. Its reply comes with the others. Returns 1 if it started.
+int32_t vapor_http_direct(uint64_t id, const uint8_t *url, size_t url_len) {
+    if (!g_direct) {
+        DWORD     never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        HINTERNET net = WinHttpOpen(L"GameLibrary/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!net) return 0;
+        if (!WinHttpSetTimeouts(net, 4000, 4000, 4000, 4000) || !WinHttpSetOption(net, WINHTTP_OPTION_REDIRECT_POLICY, &never, sizeof never)) {
+            WinHttpCloseHandle(net);
+            return 0;
+        }
+        g_direct = net;
+    }
+    Request *r = calloc(1, sizeof *r);
+    if (!r) return 0;
+    r->id = id;
+    r->session = g_direct;
+    r->url = widen(url, url_len);
+    HANDLE t = r->url ? CreateThread(NULL, 0, direct_worker, r, 0, NULL) : NULL;
+    if (!t) { request_free(r); return 0; }
+    CloseHandle(t);
+    return 1;
+}
+
 // Starts a GET, or a form POST when `body` is non-empty. Returns 1 if it was queued.
 int32_t vapor_http_start(uint64_t id, const uint8_t *url, size_t url_len, const uint8_t *body, size_t body_len) {
     if (!http_ready() || body_len > MAX_TEXT_BYTES) return 0;
     Request *r = calloc(1, sizeof *r);
     if (!r) return 0;
     r->id = id;
+    r->session = g_session;
     r->url = widen(url, url_len);
     if (body_len) {
         r->body = malloc(body_len);
@@ -409,25 +442,58 @@ uint64_t vapor_country(uint8_t *out, size_t cap) {
     return 2;
 }
 
+// Whether `path` is the full local path of an .exe that is there. Fixes its slashes and writes the
+// folder it is in.
+static bool program_there(wchar_t *path, wchar_t dir[MAX_PATH]) {
+    size_t n = path ? wcslen(path) : 0;
+    if (n <= 7 || n >= MAX_PATH || path[1] != L':' || _wcsicmp(path + n - 4, L".exe") != 0) return false;
+    for (wchar_t *c = path; *c; c++) if (*c == L'/') *c = L'\\';
+    DWORD attr = GetFileAttributesW(path);
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    wcscpy_s(dir, MAX_PATH, path);
+    wchar_t *cut = wcsrchr(dir, L'\\');
+    if (cut) *cut = 0;
+    return true;
+}
+
 // Starts an installed .exe, given by its full local path, in its own folder.
 int32_t vapor_run(const uint8_t *exe, size_t exe_len, const uint8_t *args, size_t args_len) {
-    wchar_t *path = widen(exe, exe_len), *a = args_len ? widen(args, args_len) : NULL;
+    wchar_t *path = widen(exe, exe_len), *a = args_len ? widen(args, args_len) : NULL, dir[MAX_PATH];
     int32_t  ok = 0;
-    size_t   n = path ? wcslen(path) : 0;
-    if (n > 7 && n < MAX_PATH && path[1] == L':' && _wcsicmp(path + n - 4, L".exe") == 0 && (a || !args_len)) {
-        for (wchar_t *c = path; *c; c++) if (*c == L'/') *c = L'\\';
-        DWORD attr = GetFileAttributesW(path);
-        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-            wchar_t dir[MAX_PATH];
-            wcscpy_s(dir, MAX_PATH, path);
-            wchar_t *cut = wcsrchr(dir, L'\\');
-            if (cut) *cut = 0;
-            ok = (INT_PTR)ShellExecuteW(NULL, L"open", path, a, dir, SW_SHOWNORMAL) > 32;
-        }
-    }
+    if ((a || !args_len) && program_there(path, dir)) ok = (INT_PTR)ShellExecuteW(NULL, L"open", path, a, dir, SW_SHOWNORMAL) > 32;
     free(path);
     free(a);
     return ok;
+}
+
+static HANDLE g_installer; // the one that is running
+
+// Starts an installer the same way, and keeps hold of it so that vapor_installer_state can tell how
+// it ended. One at a time. Returns 1 if it started.
+int32_t vapor_installer_start(const uint8_t *exe, size_t exe_len, const uint8_t *args, size_t args_len) {
+    if (g_installer) return 0;
+    wchar_t *path = widen(exe, exe_len), *a = args_len ? widen(args, args_len) : NULL, dir[MAX_PATH];
+    if ((a || !args_len) && program_there(path, dir)) {
+        SHELLEXECUTEINFOW x = { .cbSize = sizeof x, .fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+                                .lpVerb = L"open", .lpFile = path, .lpParameters = a, .lpDirectory = dir, .nShow = SW_SHOWNORMAL };
+        if (ShellExecuteExW(&x)) g_installer = x.hProcess;
+    }
+    free(path);
+    free(a);
+    return g_installer != NULL;
+}
+
+// 0 no installer, 1 it is running, 2 it ended with `code`, which is said once.
+int32_t vapor_installer_state(uint32_t *code) {
+    *code = 0;
+    if (!g_installer) return 0;
+    if (WaitForSingleObject(g_installer, 0) == WAIT_TIMEOUT) return 1;
+    DWORD ended = 1;
+    if (!GetExitCodeProcess(g_installer, &ended)) ended = 1;
+    CloseHandle(g_installer);
+    g_installer = NULL;
+    *code = ended;
+    return 2;
 }
 
 // Reads a text value of a program in the list. Tabs and line breaks would break up the output.

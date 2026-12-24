@@ -3,6 +3,7 @@ namespace vapor
 
 extern service HostSys {
     fn http_start(id: u64, url: [u8], body: [u8]) -> i32 = "vapor_http_start"
+    fn http_direct(id: u64, url: [u8]) -> i32 = "vapor_http_direct"
     fn http_next(mut id: u64, mut status: u32, mut len: u64) -> i32 = "vapor_http_next"
     fn http_take(id: u64, mut out: [u8]) -> u64 = "vapor_http_take"
     fn auth_listen() -> u32 = "vapor_auth_listen"
@@ -14,6 +15,8 @@ extern service HostSys {
     fn open_uri(uri: [u8]) -> i32 = "vapor_open_uri"
     fn country(mut out: [u8]) -> u64 = "vapor_country"
     fn run(exe: [u8], args: [u8]) -> i32 = "vapor_run"
+    fn installer_start(exe: [u8], args: [u8]) -> i32 = "vapor_installer_start"
+    fn installer_state(mut code: u32) -> i32 = "vapor_installer_state"
     fn programs(mut out: [u8]) -> u64 = "vapor_programs"
     fn store_app(family: [u8], mut out: [u8]) -> u64 = "vapor_store_app"
     fn start_app(id: [u8]) -> i32 = "vapor_start_app"
@@ -39,8 +42,8 @@ extern service HostSys {
     fn chat_title(mut turn: u32, mut out: [u8]) -> u64 = "vapor_chat_title"
     fn chat_forget(dir: [u8]) = "vapor_chat_forget"
     fn chat_close() = "vapor_chat_close"
-    fn update_fetch(url: [u8], path: [u8], sha: [u8], size: u64) -> i32 = "vapor_update_fetch"
-    fn update_state(mut got: u64) -> i32 = "vapor_update_state"
+    fn update_fetch(slot: u32, url: [u8], path: [u8], sha: [u8], size: u64) -> i32 = "vapor_update_fetch"
+    fn update_state(slot: u32, mut got: u64) -> i32 = "vapor_update_state"
     fn page_size(mut w: u32, mut h: u32) = "vapor_page_size"
 }
 

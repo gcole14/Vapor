@@ -263,7 +263,7 @@ fn manage_tab(s: State, mut v: ui.View<Msg>, g: Game, w: f32) {
         }
         if g.installed {
             rule(mut v, "l3")
-            if g.remove == .Nothing { setting_row(mut v, "remove", "Uninstall", "Vapor couldn't find this game's uninstaller. You can remove it in ${Source.label(g.source)}.", rw) { mut _v => {} } }
+            if g.remove == .Nothing { setting_row(mut v, "remove", "Uninstall", "Vapor couldn't find this game's uninstaller. You can remove it in ${if g.source == .BoysNight { "Windows' list of apps" } else { Source.label(g.source) }}.", rw) { mut _v => {} } }
             else { setting_row(mut v, "remove", "Uninstall", if g.bytes > 0 { "Frees about ${size_text(g.bytes)}. Vapor asks you to confirm first." } else { "Vapor asks you to confirm first." }, rw) { mut v => btn(mut v, "b", I_TRASH, "Uninstall", .Plain, .Remove { key: g.key.clone() }) } }
         }
         rule(mut v, "l4")

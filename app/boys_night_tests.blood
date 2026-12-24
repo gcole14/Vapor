@@ -1,0 +1,253 @@
+namespace vapor
+
+/// Stands in for the private address. Nothing Vapor says may contain it.
+priv const SERVER: str = "https://example.invalid:8443/games"
+priv const NIGHT_HASH: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+priv fn night_json(version: str) -> str { "{\"version\":\"$version\",\"size\":1000,\"sha256\":\"$NIGHT_HASH\",\"url\":\"https://elsewhere.invalid/x.exe\"}" }
+
+/// A library with Boys Night in it. `have` is what version.txt says.
+priv fn night_state(installed: bool, have: str) -> State {
+    let s = State.new()
+    s.now = 100
+    s.saved.boys_night = SERVER.clone()
+    let g = Game { key: NIGHT_KEY.clone(), source: .BoysNight, id: NIGHT_KEY.clone(), name: NIGHT.clone(), installed }
+    if installed { g.launch = .Exe { path: "C:/B/BoysNight.exe", args: "" } }
+    s.local = [move g]
+    s.night_have = have.clone()
+    rebuild(mut s)
+    s
+}
+
+/// Fails when anything Vapor says gives the address away.
+priv fn discreet(s: State) -> bool {
+    if s.note.contains("example") { return false }
+    for a in s.acts {
+        if a is .Notify { text } { if text.contains("example") { return false } }
+        if a is .Alert { text, page: _ } { if text.contains("example") { return false } }
+    }
+    true
+}
+
+priv fn night_started(s: State) -> bool { s.acts.any({ a => a == .Run { path: "C:/B/BoysNight.exe", args: "" } }) }
+
+/// Presses Play and gives the server's answer. Leaves only what came of the answer.
+priv fn night_reply(mut s: State, status: u32, body: str) {
+    update(mut s, .Play { key: NIGHT_KEY.clone() })
+    s.acts = []
+    finish(mut s, s.next_job - 1, status, std.bytes.of_str(body))
+}
+
+test "a Boys Night server needs a plain https address" {
+    for (typed, saved) in [
+        ("https://example.invalid", "https://example.invalid"),
+        ("  https://example.invalid///  ", "https://example.invalid"),
+        ("HTTPS://example.invalid:8443/a/b/", "https://example.invalid:8443/a/b"),
+        ("https://example.invalid:65535", "https://example.invalid:65535"),
+    ] { assert clean_address(typed) == .Some(saved.clone()) }
+    for bad in [
+        "", "   ", "https://", "https:///", "https:///path", "http://example.invalid", "ftp://example.invalid", "example.invalid", "//example.invalid", "file:///C:/x",
+        "https://user:pass@example.invalid", "https://user@example.invalid", "https://example.invalid?x=1", "https://example.invalid/?", "https://example.invalid/#a",
+        "https://example.invalid:", "https://example.invalid:0", "https://example.invalid:65536", "https://example.invalid:8x", "https://example.invalid:1:2",
+        "https://exa mple.invalid", "https://example.invalid/a b", "https://example.invalid\\x", "https://example.invalid/\"", "https://exämple.invalid", "https://.invalid", "éééééééé",
+        "https://example.invalid/a\nb",
+    ] { assert clean_address(bad) is .None }
+}
+
+test "links come from the saved address and the version, never from latest.json" {
+    let s = night_state(true, "2026.1223.7")
+    update(mut s, .Play { key: NIGHT_KEY.clone() })
+    assert s.acts[0] == .LookNight && s.acts[1] == .FetchDirect { id: s.next_job - 1, url: "$SERVER/latest.json" }
+    s.acts = []
+    finish(mut s, s.next_job - 1, 200, std.bytes.of_str(night_json("2026.1223.8")))
+    assert s.acts == [Act.GetNight { url: "$SERVER/BoysNight-Setup-2026.1223.8.exe", sha256: NIGHT_HASH.clone(), size: 1000 }] && discreet(s)
+}
+
+test "the same or an older Boys Night starts the installed one" {
+    for version in ["2026.1223.8", "2026.1223.7", "2025.9999.9"] {
+        let s = night_state(true, "2026.1223.8")
+        night_reply(mut s, 200, night_json(version))
+        assert night_started(s) && s.night == .Idle && s.note == "Starting Boys Night"
+        assert !s.acts.any({ a => a is .GetNight { url: _, sha256: _, size: _ } }) && s.games[0].played_at == 100
+    }
+}
+
+test "a missing or unreadable version.txt means an update is due" {
+    for have in ["", "broken"] {
+        let s = night_state(true, have)
+        night_reply(mut s, 200, night_json("2026.1223.8"))
+        assert s.night == .Fetching { size: 1000, got: 0 } && !night_started(s)
+    }
+}
+
+test "a bad latest.json starts the installed game and says the check failed" {
+    let bad = ["", "<html>", "{}", "[1]", night_json("2026.1223"), night_json("../../x"), "{\"version\":\"9.9.9\",\"size\":0,\"sha256\":\"$NIGHT_HASH\"}", "{\"version\":\"9.9.9\",\"size\":5,\"sha256\":\"${std.text.upper(NIGHT_HASH)}\"}"]
+    for body in bad {
+        let s = night_state(true, "2026.1223.8")
+        night_reply(mut s, 200, body)
+        assert night_started(s) && s.night == .Idle && s.note == "Couldn't check for an update. Starting Boys Night." && discreet(s)
+    }
+    // Missing, moved elsewhere, and unreachable.
+    for status in [404u32, 302u32, 0u32] {
+        let s = night_state(true, "2026.1223.8")
+        night_reply(mut s, status, night_json("2099.1.1"))
+        assert night_started(s) && s.note.starts_with("Couldn't check") && discreet(s)
+        let none = night_state(false, "")
+        night_reply(mut none, status, "")
+        assert none.acts.is_empty() && none.night == .Idle && none.note.contains("didn't answer") && discreet(none)
+    }
+}
+
+test "a server that takes too long doesn't hold up the game" {
+    let s = night_state(true, "2026.1223.8")
+    update(mut s, .Play { key: NIGHT_KEY.clone() })
+    let asked = s.next_job - 1
+    on_time(mut s, 104)
+    assert !night_started(s) && s.busy()
+    on_time(mut s, 105)
+    assert night_started(s) && s.night == .Idle && s.note.starts_with("Couldn't check") && discreet(s)
+    // Its late answer changes nothing.
+    s.acts = []
+    finish(mut s, asked, 200, std.bytes.of_str(night_json("2099.1.1")))
+    assert s.acts.is_empty() && s.night == .Idle
+}
+
+test "a newer Boys Night is downloaded once, and its installer starts the game" {
+    let s = night_state(true, "2026.1223.7")
+    update(mut s, .Play { key: NIGHT_KEY.clone() })
+    let jobs = s.next_job
+    update(mut s, .Play { key: NIGHT_KEY.clone() })
+    assert s.next_job == jobs && s.acts.len() == 2
+    s.acts = []
+    finish(mut s, jobs - 1, 200, std.bytes.of_str(night_json("2026.1223.8")))
+    night_moved(mut s, 1, 420)
+    let .Some(d) = s.download_of(NIGHT_KEY) else { fail std.Malformed { at: 0 } }
+    assert d.percent() == 42 && d.running && d.installed && s.all_downloads().len() == 1 && downloads_waiting(s)
+
+    s.acts = []
+    update(mut s, .Play { key: NIGHT_KEY.clone() })
+    update(mut s, .UpdateGame { key: NIGHT_KEY.clone() })
+    assert s.acts.is_empty()
+    night_moved(mut s, 2, 1000)
+    assert s.acts == [Act.InstallNight { args: "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /PLAY=1" }]
+    update(mut s, .Play { key: NIGHT_KEY.clone() })
+    assert s.acts.len() == 1
+
+    s.now = 160
+    night_exited(mut s, 0)
+    assert !night_started(s) && s.night == .Idle && s.games[0].played_at == 160
+    assert s.acts.contains(.Scan) && s.acts.contains(.DropNight) && s.download_of(NIGHT_KEY) is .None && discreet(s)
+}
+
+test "an installer that finds the game running asks to close it, and starts nothing" {
+    let s = night_state(true, "2026.1223.7")
+    night_reply(mut s, 200, night_json("2026.1223.8"))
+    night_moved(mut s, 2, 1000)
+    s.acts = []
+    night_exited(mut s, 7)
+    assert s.acts.contains(.Notify { text: "Close Boys Night to update" }) && !night_started(s) && s.night == .Idle && s.games[0].played_at == 0
+}
+
+test "a download that fails or has the wrong checksum is never run" {
+    let s = night_state(true, "2026.1223.7")
+    night_reply(mut s, 200, night_json("2026.1223.8"))
+    s.acts = []
+    night_moved(mut s, 3, 1000)
+    assert night_started(s) && s.acts.contains(.DropNight) && s.night == .Idle && discreet(s)
+    assert !s.acts.any({ a => a is .InstallNight { args: _ } })
+
+    let none = night_state(false, "")
+    night_reply(mut none, 200, night_json("2026.1223.8"))
+    none.acts = []
+    night_moved(mut none, 3, 0)
+    assert none.acts == [Act.DropNight] && none.night == .Idle && none.note.contains("Try again") && discreet(none)
+}
+
+test "a first install doesn't start the game, and looks for it afterwards" {
+    let s = night_state(false, "")
+    night_reply(mut s, 200, night_json("2026.1223.8"))
+    let .Some(d) = s.download_of(NIGHT_KEY) else { fail std.Malformed { at: 0 } }
+    assert !d.installed && d.running
+    s.acts = []
+    night_moved(mut s, 2, 1000)
+    assert s.acts == [Act.InstallNight { args: "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" }]
+    // Another scan can find the program while the installer is still copying.
+    s.games[0].installed = true
+    s.acts = []
+    night_exited(mut s, 0)
+    assert s.acts.contains(.Scan) && s.acts.contains(.Notify { text: "Boys Night is ready to play" }) && s.games[0].played_at == 0
+
+    let bad = night_state(false, "")
+    night_reply(mut bad, 200, night_json("2026.1223.8"))
+    night_moved(mut bad, 2, 1000)
+    night_exited(mut bad, 1)
+    assert bad.acts.contains(.Notify { text: "Boys Night couldn't be installed. Try again later." })
+}
+
+test "Vapor's own update and Boys Night keep their own progress and results" {
+    let s = night_state(true, "2026.1223.7")
+    s.update = .Some(Release { version: "999.0.0", size: 50, sha256: NIGHT_HASH.clone() })
+    update(mut s, .Update)
+    s.updating = .Fetching { percent: 30 }
+    night_reply(mut s, 200, night_json("2026.1223.8"))
+    night_moved(mut s, 1, 900)
+    assert s.updating == .Fetching { percent: 30 } && s.night == .Fetching { size: 1000, got: 900 }
+    night_moved(mut s, 3, 900)
+    assert s.updating == .Fetching { percent: 30 } && s.night == .Idle
+    night_reply(mut s, 200, night_json("2026.1223.8"))
+    update_failed(mut s, "No")
+    assert s.night == .Fetching { size: 1000, got: 0 } && s.updating == .No
+}
+
+test "without a server the installed game just starts, and nobody else hears of it" {
+    let s = night_state(true, "2026.1223.8")
+    s.saved.boys_night = ""
+    update(mut s, .Play { key: NIGHT_KEY.clone() })
+    assert night_started(s) && s.night == .Idle && s.jobs.is_empty()
+    assert sources(s).contains(.BoysNight)
+
+    // Other games without a cover are looked up in the Steam store by name.
+    s.acts = []
+    on_time(mut s, 101)
+    assert !s.acts.any({ a => a is .Fetch { id: _, url: _, body: _ } }) && s.twins.is_empty()
+
+    let without = State.new()
+    assert !sources(without).contains(.BoysNight) && !night_shown(without) && sources(without).len() == SOURCES.len() - 1
+}
+
+test "the server is saved from Settings, and can't change during an update" {
+    let s = State.new()
+    s.now = 5
+    update(mut s, .NightDraft { text: "http://example.invalid" })
+    update(mut s, .SaveNight)
+    assert s.saved.boys_night == "" && s.acts.is_empty() && s.note.contains("https://") && discreet(s)
+    update(mut s, .NightDraft { text: " $SERVER/ " })
+    update(mut s, .SaveNight)
+    assert s.saved.boys_night == SERVER && s.night_draft == "" && s.acts == [Act.Save, Act.Scan] && discreet(s)
+    assert std.json.decode<Saved>(std.json.encode(s.saved))?.boys_night == SERVER && std.json.decode<Saved>("{}")?.boys_night == ""
+
+    s.night = .Fetching { size: 5, got: 1 }
+    update(mut s, .ForgetNight)
+    assert s.saved.boys_night == SERVER && discreet(s)
+    s.night = .Idle
+    update(mut s, .ForgetNight)
+    assert s.saved.boys_night == ""
+}
+
+test "Boys Night is found in its folder, with or without a version" {
+    provide { std.sys.MemFs } {
+        assert night_scan("L/BoysNight", "") is .None
+        let .Some(away) = night_scan("L/BoysNight", SERVER) else { fail std.Malformed { at: 0 } }
+        assert !away.installed && away.launch == .Nothing && away.dir == ""
+
+        std.sys.Fs.make_dir_all("L/BoysNight")?
+        std.sys.write_text("L/BoysNight/BoysNight.exe", "x")?
+        let .Some(g) = night_scan("L/BoysNight", "") else { fail std.Malformed { at: 0 } }
+        assert g.installed && g.launch == .Exe { path: "L/BoysNight/BoysNight.exe", args: "" } && night_version("L/BoysNight") == ""
+        std.sys.write_text("L/BoysNight/version.txt", "2026.1223.8")?
+        assert night_version("L/BoysNight") == "2026.1223.8"
+
+        let programs = read_programs("BoysNight_is1\tC:\\Users\\a\\BoysNight\\\t\"C:\\Users\\a\\BoysNight\\unins000.exe\"")
+        assert remover(g, programs) == .Exe { path: "C:/Users/a/BoysNight/unins000.exe", args: "" } && remover(away, programs) == .Nothing
+    }
+}

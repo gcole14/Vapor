@@ -1,7 +1,11 @@
-/// The library: every game as a wall of covers, or as a list.
+/// The library: every game as a wall of covers, as a list, or as a mosaic.
 namespace vapor
 
 fn library_page(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
+    if s.saved.mosaic && !s.games.is_empty() {
+        mosaic_page(s, mut v, full, tall)
+        return
+    }
     featured_hero(s, mut v, full, tall, "Continue Playing")
     let w = full - SIDE * 2.0
     v.col("body", ui.Box { gap: 20.0, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
@@ -19,6 +23,73 @@ fn library_page(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
         if s.saved.listed { game_list(s, mut v, list, count, w) } else { cover_wall(s, mut v, list, count, w) }
         if list.len() > count {
             v.row("more", ui.Box { justify: .Center }) { mut v => btn(mut v, "b", "", "Show more", .Plain, .More) }
+        }
+    }
+}
+
+/// Every installed game at once, in what the window has left over.
+fn mosaic_page(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
+    let w = full - SIDE * 2.0
+    let h = std.num.max(tall - FOOT - 72.0, 260.0)
+    let list = mosaic_games(s)
+    v.col("body", ui.Box { gap: 14.0, pad: ui.Insets { left: SIDE, top: 14.0, right: SIDE, bottom: 0.0 } }) { mut v =>
+        tool_bar(s, mut v, w, list.len())
+        if list.is_empty() {
+            empty_state(mut v, "nomatch", "Nothing installed matches", "The mosaic only has games that are installed. Try another search, or change the filters.")
+            return
+        }
+        mosaic(s, mut v, list, w, h)
+    }
+}
+
+/// Moves what is inside to a place in the stack around it.
+@inline
+fn placed(mut v: ui.View<Msg>, ix: u64, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col_ix(ix, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+fn mosaic(s: State, mut v: ui.View<Msg>, list: Vec<u64>, w: f32, h: f32) {
+    let gap: f32 = if list.len() > 60 { 5.0 } else { 8.0 }
+    let m = mosaic_fit(mosaic_sides(s, list), w, h, gap)
+    let left = (w - m.cols.to_f32() * (m.w + gap) + gap) / 2.0
+    let on: Option<u64> = .None
+    v.stack("mosaic", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        for n in 0..m.tiles.len() {
+            let t = m.tiles[n]
+            let g = s.games[list[n]]
+            let tw = t.side.to_f32() * (m.w + gap) - gap
+            let th = t.side.to_f32() * (m.h + gap) - gap
+            placed(mut v, n, left + t.col.to_f32() * (m.w + gap), t.row.to_f32() * (m.h + gap)) { mut v =>
+                let st = v.style(ui.Style { hover_opacity: .Some(0.8) })
+                v.stack("tile", ui.Box { w: .Fixed(tw), h: .Fixed(th), style: st }) { mut v =>
+                    v.on_click(.OpenGame { key: g.key.clone() })
+                    v.describe(0u8, g.name)
+                    if v.hover_within(v.scope_id()) { on = .Some(n) }
+                    let src = cover_of(s, g)
+                    let radius = std.num.min(tw * 0.07, 12.0)
+                    if is_ready(s, src) { art(mut v, "art", s, src, tw, th, radius) } else { stand_in(s, mut v, "art", g, tw, th, radius) }
+                    if tw >= 110.0 && s.download_of(g.key) is .Some(_) { badge(s, mut v, g, tw, th) }
+                }
+            }
+        }
+        if on is .Some(n) { mosaic_name(s, mut v, s.games[list[n]], m, m.tiles[n], left, gap, w, h) }
+    }
+}
+
+/// The name of the poster under the pointer, below it or else above it.
+fn mosaic_name(s: State, mut v: ui.View<Msg>, g: Game, m: Mosaic, t: Tile, left: f32, gap: f32, w: f32, h: f32) {
+    let update = if s.download_of(g.key) is .Some(d) { d.needs_update() } else { false }
+    let more = if update { "Update available" } else if g.minutes > 0 { "${hours(g.minutes)} played" } else if g.played_at > 0 { "Played ${s.when(g.played_at)}" } else { "Not played yet" }
+    let name_w = std.num.min(v.measure_text(g.name, ui.Font.sized(14.0, SEMI)) + 1.0, 340.0)
+    let wide = name_w + v.measure_text(more, ui.Font.sized(13.0, REGULAR)) + 36.0
+    let middle = left + (t.col.to_f32() + t.side.to_f32() / 2.0) * (m.w + gap) - gap / 2.0
+    let top = t.row.to_f32() * (m.h + gap)
+    let below = top + t.side.to_f32() * (m.h + gap)
+    let st = v.style(ui.Style { bg: .Some(tone(0x16181D)), radius: 9.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets.xy(12.0, 0.0), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.5 })
+    placed(mut v, MAX_SHOWN, std.num.max(std.num.min(middle - wide / 2.0, w - wide), 0.0), if below + 34.0 <= h { below } else { std.num.max(top - 34.0 - gap, 0.0) }) { mut v =>
+        v.row("name", ui.Box { w: .Fixed(wide), h: .Fixed(34.0), gap: 10.0, align: .Center, style: st }) { mut v =>
+            line(mut v, "t", g.name, name_w, 14.0, SEMI, TEXT)
+            words(mut v, "n", more, 13.0, REGULAR, if update { CYAN } else { DIM })
         }
     }
 }
@@ -51,7 +122,7 @@ fn tool_bar(s: State, mut v: ui.View<Msg>, w: f32, count: u64) {
         let from = match s.filter { .Some(source) => Source.label(source), .None => "All Games" }
         drop(s, mut v, "source", "", from, .Source, 220.0) { mut v =>
             menu_row(mut v, "all", "", "All Games", "${s.games.len()}", s.filter is .None, 220.0, .Filter { source: .None })
-            for source in SOURCES {
+            for source in sources(s) {
                 let name = Source.label(source)
                 menu_row(mut v, name, "", name, "${count_from(s, .Some(source))}", s.filter == .Some(source), 220.0, .Filter { source: .Some(source) })
             }
@@ -63,13 +134,16 @@ fn tool_bar(s: State, mut v: ui.View<Msg>, w: f32, count: u64) {
         upright(mut v, "s1", 22.0)
         drop(s, mut v, "sets", I_FOLDER, if s.collection.is_empty() { if tight { "" } else { "Collections" } } else { s.collection.clone() }, .Collections, 250.0) { mut v => collection_menu(s, mut v) }
         v.space()
-        search_box(mut v, "find", "Search games", s.find, if wide { 250.0 } else if tight { 160.0 } else { 180.0 }, 40.0, .None) { move t => .Find { text: move t } }
+        search_box(mut v, "find", "Search games", s.find, if wide { 250.0 } else if tight { 120.0 } else { 180.0 }, 40.0, .None) { move t => .Find { text: move t } }
         v.spacer("g2", .Fixed(4.0), .Fixed(1.0))
         upright(mut v, "s2", 22.0)
-        drop(s, mut v, "sort", I_SORT, s.sort.label(), .Sort, 170.0) { mut v =>
-            for by in SORTS { menu_row(mut v, by.label(), "", by.label(), "", s.sort == by, 170.0, .SortBy { by }) }
+        // The mosaic has an order of its own.
+        if !s.saved.mosaic {
+            drop(s, mut v, "sort", I_SORT, s.sort.label(), .Sort, 170.0) { mut v =>
+                for by in SORTS { menu_row(mut v, by.label(), "", by.label(), "", s.sort == by, 170.0, .SortBy { by }) }
+            }
+            upright(mut v, "s3", 22.0)
         }
-        upright(mut v, "s3", 22.0)
         drop(s, mut v, "filter", I_FILTER, "", .Filter, 220.0) { mut v =>
             menu_row(mut v, "in", if s.saved.installed_only { I_CHECK } else { "" }, "Installed only", "", s.saved.installed_only, 220.0, .InstalledOnly)
             let fav = s.collection == FAVOURITES
@@ -77,8 +151,9 @@ fn tool_bar(s: State, mut v: ui.View<Msg>, w: f32, count: u64) {
             menu_row(mut v, "again", I_REFRESH, "Refresh library", "", false, 220.0, .Rescan)
         }
         upright(mut v, "s4", 22.0)
-        icon_btn(mut v, "grid", I_GRID, "Covers", if s.saved.listed { .Quiet } else { .Plain }, 40.0, .Listed { on: false })
-        icon_btn(mut v, "list", I_LIST, "List", if s.saved.listed { .Plain } else { .Quiet }, 40.0, .Listed { on: true })
+        icon_btn(mut v, "grid", I_GRID, "Covers", if s.saved.listed || s.saved.mosaic { .Quiet } else { .Plain }, 40.0, .Listed { on: false })
+        icon_btn(mut v, "list", I_LIST, "List", if s.saved.listed && !s.saved.mosaic { .Plain } else { .Quiet }, 40.0, .Listed { on: true })
+        icon_btn(mut v, "mosaic", I_MOSAIC, "Mosaic", if s.saved.mosaic { .Plain } else { .Quiet }, 40.0, .Mosaic)
     }
 }
 
@@ -109,7 +184,7 @@ fn cover_wall(s: State, mut v: ui.View<Msg>, list: Vec<u64>, count: u64, w: f32)
     let least: f32 = if s.saved.covers == 0 { 142.0 } else if s.saved.covers == 1 { 180.0 } else { 256.0 }
     let cols = std.num.max(((w + gap) / (least + gap)).to_u64(), 2)
     let cw = (w - gap * (cols - 1).to_f32()) / cols.to_f32()
-    v.col("wall", ui.Box { gap }) { mut v =>
+    v.col("wall", ui.Box { gap: 20.0 }) { mut v =>
         for r in 0..(count + cols - 1) / cols {
             v.row_ix(r, ui.Box { gap }) { mut v =>
                 for c in 0..cols {
@@ -121,13 +196,21 @@ fn cover_wall(s: State, mut v: ui.View<Msg>, list: Vec<u64>, count: u64, w: f32)
     }
 }
 
+/// A game's poster with its name below.
 fn cover_card(s: State, mut v: ui.View<Msg>, ix: u64, g: Game, w: f32) {
-    let h = w * 1.44
     let st = v.style(ui.Style { hover_opacity: .Some(0.85) })
-    v.stack_ix(ix, ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+    v.col_ix(ix, ui.Box { w: .Fixed(w), gap: 8.0, style: st }) { mut v =>
         v.on_click(.OpenGame { key: g.key.clone() })
         v.describe(0u8, g.name)
         let over = v.hover_within(v.scope_id())
+        poster(s, mut v, g, w, over)
+        line(mut v, "name", g.name, w, 15.0, SEMI, TEXT)
+    }
+}
+
+fn poster(s: State, mut v: ui.View<Msg>, g: Game, w: f32, over: bool) {
+    let h = w * 1.44
+    v.stack("poster", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         let src = cover_of(s, g)
         if is_ready(s, src) { art(mut v, "art", s, src, w, h, 11.0) } else { stand_in(s, mut v, "art", g, w, h, 11.0) }
         if !g.installed && s.download_of(g.key) is .None {

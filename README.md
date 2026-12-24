@@ -13,7 +13,7 @@ Vapor looks for a new version every two minutes. When there is one, **Update and
 ## What it does
 
 - **Home:** your last game, recent games and friends who are online.
-- **Library:** finds installed games from all seven launchers and starts them. With a Steam key it also lists games you own but haven't installed. Sort, filter, mark favourites and make collections.
+- **Library:** finds installed games from all seven launchers and starts them. With a Steam key it also lists games you own but haven't installed. Sort, filter, mark favourites and make collections. See it as covers, as a list, or as a mosaic of everything installed with your most played games large in the middle.
 - **Uninstall:** use the bin on a game in the library, or its **…** menu. Vapor asks first, then runs the uninstaller that the game's launcher registered with Windows.
 - **Game pages:** screenshots, achievements, install size, and links to a game's files and settings.
 - **Discover:** browse, search and read Steam store pages. Buying and installing happen in the Steam app.
@@ -75,6 +75,7 @@ Your friends list must be visible in your Steam privacy settings.
 - **Sales:** Steam announces its sales with dates. Epic has no public list of its paid sales, so Vapor reads Epic's prices from [CheapShark](https://www.cheapshark.com), in US dollars, and takes many new discounts at once as a sale. Sales at Battle.net, EA and RSI are noticed only when their own news says so, and EA only if you follow it. Riot has patch notes only.
 - **Downloads** follows live download progress for Steam only, and can't pause, cancel or reorder. Steam reports its speed about once a minute, so Vapor estimates progress in between. Updates for Battle.net and Minecraft: Java Edition are checked against Blizzard and Mojang's public version lists and open their launchers to install.
 - **Achievements and media** are for Steam games only. Steam keeps some of the achievement details on your PC, so a list can be incomplete.
+- **Boys Night** is a private game. It only appears when it is installed, or when you enter its server's `https://` address in **Settings › Library**. Vapor then installs it, and looks for a newer version each time you press Play. The address is only saved in `settings.json` on your PC. Never put it in an issue, a commit or a screenshot.
 - **Covers:** Riot games, Star Citizen, and the Java and Bedrock editions of Minecraft, use one official picture each. Battle.net, Epic and EA games that aren't in the Steam store show their icon.
 - Store prices follow the country set in Windows.
 
@@ -93,7 +94,10 @@ Covers and store details come from Steam, Riot covers from Riot, Minecraft cover
 | `app/steam_web.blood`, `app/store.blood` | Steam sign-in, friends and store data |
 | `app/news.blood`, `app/newsroom.blood` | Reading each news source, and choosing what to show and tell |
 | `app/ui_*.blood` | The pages |
-| `app/update.blood`, `host/vapor_update.c` | Finding and downloading a newer Vapor |
+| `app/update.blood` | Finding a newer Vapor |
+| `app/boys_night.blood` | Installing, updating and starting Boys Night |
+| `host/vapor_update.c` | Downloading and checking the installers of both |
 | `host/vapor_chat.c` | Steam's web chat, using Microsoft Edge WebView2 |
 | `host/webview2/` | Microsoft's WebView2 1.0.4402.50 header and loader, with their licence |
 | `host/vapor_host.c` | The Windows calls: HTTPS, sign-in listener, encryption, icons |
+| `host/host_test.c` | Tests for the C code, which `build.ps1 -Test` runs |

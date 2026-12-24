@@ -95,6 +95,7 @@ pub fn remover(g: Game, programs: Vec<Program>) -> Launch {
         .Minecraft => .Uri(WINDOWS_APPS)
         // Windows only lists the launcher, which does the rest itself.
         .Rsi => g.launch.clone()
+        .BoysNight => keyed_remover("BoysNight_is1", programs)
     }
 }
 
@@ -122,6 +123,7 @@ pub fn removal_words(g: Game) -> (str, str) {
             ("Java Edition is removed together with the Minecraft Launcher. Vapor will open Windows' list of apps, where you can uninstall Minecraft Launcher. Your worlds are kept in the .minecraft folder, so make a copy of it first if you want to keep them.", "Open Windows Settings")
         } else { ("Vapor will open Windows' list of apps. Find ${g.name} there and choose Uninstall. Worlds and progress saved on this PC may be removed with it.", "Open Windows Settings") }
         .Rsi => ("Only the RSI Launcher can uninstall Star Citizen. Vapor will open it. There, open the game's settings and choose Uninstall Game.", "Open RSI Launcher")
+        .BoysNight => ("$NIGHT's uninstaller will open to remove the game.", "Uninstall")
     }
 }
 

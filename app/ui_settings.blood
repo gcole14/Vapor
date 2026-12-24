@@ -1,7 +1,7 @@
 /// Settings, in sections.
 namespace vapor
 
-pub const VERSION: str = "0.8.0"
+pub const VERSION: str = "0.9.0"
 
 fn section_icon(x: Section) -> str {
     match x {
@@ -129,10 +129,11 @@ fn appearance_section(s: State, mut v: ui.View<Msg>, w: f32) {
         }
     }
     rule(mut v, "l1")
-    setting_row(mut v, "view", "Library view", "Show games as covers or as a list.", w) { mut v =>
+    setting_row(mut v, "view", "Library view", "Show games as covers, as a list, or all at once with the most played in the middle.", w) { mut v =>
         v.row("views", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
-            btn(mut v, "grid", I_GRID, "Covers", if s.saved.listed { .Plain } else { .Bright }, .Listed { on: false })
-            btn(mut v, "list", I_LIST, "List", if s.saved.listed { .Bright } else { .Plain }, .Listed { on: true })
+            btn(mut v, "grid", I_GRID, "Covers", if s.saved.listed || s.saved.mosaic { .Plain } else { .Bright }, .Listed { on: false })
+            btn(mut v, "list", I_LIST, "List", if s.saved.listed && !s.saved.mosaic { .Bright } else { .Plain }, .Listed { on: true })
+            btn(mut v, "mosaic", I_MOSAIC, "Mosaic", if s.saved.mosaic { .Bright } else { .Plain }, .Mosaic)
         }
     }
 }
@@ -142,9 +143,9 @@ fn library_section(s: State, mut v: ui.View<Msg>, w: f32) {
     rule(mut v, "l1")
     v.col("found", ui.Box { gap: 14.0, pad: ui.Insets.xy(0.0, 22.0) }) { mut v =>
         words(mut v, "t", "Games on this PC", 18.0, SEMI, TEXT)
-        for source in SOURCES {
+        for source in sources(s) {
             let n: u64 = 0
-            for g in s.local { if g.source == source { n += 1 } }
+            for g in s.local { if g.source == source && (g.installed || source != .BoysNight) { n += 1 } }
             let name = Source.label(source)
             v.row(name, ui.Box { w: .Fixed(340.0) }) { mut v =>
                 words(mut v, "n", name, 16.0, REGULAR, TEXT)
@@ -154,6 +155,22 @@ fn library_section(s: State, mut v: ui.View<Msg>, w: f32) {
         }
         v.spacer("gap", .Fill, .Fixed(2.0))
         btn(mut v, "scan", I_REFRESH, "Look again", .Plain, .Rescan)
+    }
+    rule(mut v, "l2")
+    if s.saved.boys_night.is_empty() {
+        v.col("night", ui.Box { gap: 12.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>
+            words(mut v, "t", "Boys Night server", 18.0, SEMI, TEXT)
+            prose(mut v, "why", "The https:// address you were given. It is only saved in Vapor's settings on this PC.", 15.0, DIM)
+            let st = v.style(ui.Style { bg: .Some(tone(0x0E1013)), radius: 9.0, border_w: 1.0, border: .Some(tone(RIM)), color: .Some(tone(TEXT)), caret_ink: .Some(tone(CYAN)), font: ui.Font.sized(15.0, REGULAR), pad: ui.Insets.xy(14.0, 8.0) })
+            v.row("add", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.field("field", "Paste the address", s.night_draft, ui.FieldSpec { w: .Fixed(std.num.min(w - 120.0, 480.0)), h: .Fixed(38.0), style: st }) { move t => .NightDraft { text: move t } }
+                v.on_key(.Enter, ui.Mods {}, .SaveNight)
+                btn(mut v, "save", "", "Save", .Primary, .SaveNight)
+            }
+        }
+    } else {
+        // Not the address itself, which would end up in screenshots.
+        setting_row(mut v, "night", "Boys Night server", "Saved on this PC. Remove it to enter another one.", w) { mut v => btn(mut v, "b", "", "Remove server", .Plain, .ForgetNight) }
     }
 }
 
@@ -186,7 +203,7 @@ fn privacy_section(s: State, mut v: ui.View<Msg>, w: f32) {
     rule(mut v, "l3")
     v.col("sent", ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, 20.0), max_w: 720.0 }) { mut v =>
         words(mut v, "t", "What leaves this PC", 18.0, SEMI, TEXT)
-        prose(mut v, "p", "Vapor asks Steam about the games it shows, so Steam sees which ones those are. Artwork for Riot games comes from Riot, for Minecraft from Microsoft, and for Star Citizen from Roberts Space Industries. When Battle.net or Minecraft: Java Edition games are installed, Vapor checks Blizzard and Mojang's public version lists for updates. For the News page it reads the public pages of the games you follow, and of Epic's giveaways. Epic's discounts come from CheapShark, a price comparison site. The Messages page shows Steam's own chat page, and Vapor doesn't read what is in it. Steam gets your Steam ID to look up your wishlist. Every few minutes Vapor asks GitHub whether there is a newer version. Nothing is sent anywhere else.", 15.0, DIM)
+        prose(mut v, "p", "Vapor asks Steam about the games it shows, so Steam sees which ones those are. Artwork for Riot games comes from Riot, for Minecraft from Microsoft, and for Star Citizen from Roberts Space Industries. When Battle.net or Minecraft: Java Edition games are installed, Vapor checks Blizzard and Mojang's public version lists for updates. For the News page it reads the public pages of the games you follow, and of Epic's giveaways. Epic's discounts come from CheapShark, a price comparison site. The Messages page shows Steam's own chat page, and Vapor doesn't read what is in it. Steam gets your Steam ID to look up your wishlist. Every few minutes Vapor asks GitHub whether there is a newer version. ${if s.saved.boys_night.is_empty() { "" } else { "When you play Boys Night, Vapor asks its server for the newest version. " }}Nothing is sent anywhere else.", 15.0, DIM)
     }
 }
 

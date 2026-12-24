@@ -86,6 +86,12 @@ priv fn want_wide(mut out: Vec<Want>, s: State, g: Game) {
 
 priv fn want_item(mut out: Vec<Want>, i: Item) { want(mut out, if i.wide.is_empty() { i.header.clone() } else { i.wide.clone() }, .Wide) }
 
+priv fn want_cover(mut out: Vec<Want>, s: State, g: Game) {
+    let cover = cover_of(s, g)
+    want(mut out, cover, .Cover)
+    if cover.is_empty() { want(mut out, icon_src(g.icon), .Small) }
+}
+
 /// The pictures the current page draws, most important first.
 pub fn wanted(s: State) -> Vec<Want> {
     let out: Vec<Want> = []
@@ -111,6 +117,10 @@ pub fn wanted(s: State) -> Vec<Want> {
             }
         }
         .Library => {
+            if s.saved.mosaic {
+                for ix in mosaic_games(s) { want_cover(mut out, s, s.games[ix]) }
+                return out
+            }
             if featured(s) is .Some(i) { want(mut out, hero_of(s, s.games[i]), .Hero) }
             let list = visible(s)
             for n in 0..std.num.min(list.len(), s.shown) {
@@ -119,9 +129,7 @@ pub fn wanted(s: State) -> Vec<Want> {
                     want_wide(mut out, s, g)
                     continue
                 }
-                let cover = cover_of(s, g)
-                want(mut out, cover, .Cover)
-                if cover.is_empty() { want(mut out, icon_src(g.icon), .Small) }
+                want_cover(mut out, s, g)
             }
         }
         .Discover => want_store(mut out, s)

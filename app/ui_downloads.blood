@@ -12,9 +12,12 @@ fn downloads_page(s: State, mut v: ui.View<Msg>, full: f32) {
         let updates: Vec<Download> = []
         let waiting: Vec<Download> = []
         let any = false
+        let steam = false
         for d in s.all_downloads() {
-            if d.running && !any {
+            // Steam works on one at a time, and Boys Night doesn't wait for it.
+            if d.running && (d.source == .BoysNight || !steam) {
                 any = true
+                if d.source != .BoysNight { steam = true }
                 active_card(s, mut v, d, w)
             } else if d.needs_update() {
                 updates.push(d.clone())
@@ -47,24 +50,27 @@ fn download_art(s: State, mut v: ui.View<Msg>, key: str, w: f32, h: f32) {
 
 fn active_card(s: State, mut v: ui.View<Msg>, d: Download, w: f32) {
     let st = card_style(mut v, 12.0, 10.0)
-    let roomy = w >= 1080.0
+    // Only Steam's log gives a speed.
+    let own = d.source == .BoysNight
+    let speed: u64 = if own { 0 } else { s.speed() }
+    let roomy = w >= 1080.0 && !own
     let pic: f32 = if roomy { 340.0 } else { 250.0 }
     let graph: f32 = if roomy { std.num.min(w * 0.23, 360.0) } else { 0.0 }
     let mid = w - pic - graph - if roomy { 150.0 } else { 80.0 }
-    v.row("active", ui.Box { w: .Fixed(w), align: .Center, style: st }) { mut v =>
+    v.row("active${d.key}", ui.Box { w: .Fixed(w), align: .Center, style: st }) { mut v =>
         download_art(s, mut v, d.key, pic, pic * 0.56)
         v.spacer("g1", .Fixed(32.0), .Fixed(1.0))
         v.col("words", ui.Box { w: .Fixed(mid), gap: 12.0 }) { mut v =>
             line(mut v, "name", d.name, mid, 27.0, BOLD, TEXT)
             let verb = if d.installed { "Updating" } else { "Downloading" }
-            words(mut v, "now", if s.speed() > 0 { verb } else { "Steam is working on this" }, 16.0, REGULAR, DIM)
+            words(mut v, "now", if own && d.done >= d.total { "Installing" } else if own || speed > 0 { verb } else { "Steam is working on this" }, 16.0, REGULAR, DIM)
             v.row("bar", ui.Box { gap: 18.0, align: .Center }) { mut v =>
                 meter(mut v, "m", mid - 70.0, 9.0, d.done.to_f32() / std.num.max(d.total, 1).to_f32())
                 words(mut v, "p", "${d.percent()}%", 17.0, MEDIUM, TEXT)
             }
             v.row("left", ui.Box { gap: 16.0, align: .Center }) { mut v =>
                 words(mut v, "size", "${size_text(d.done)} of ${size_text(d.total)}", 16.0, REGULAR, DIM)
-                let left = left_text(d.total - std.num.min(d.done, d.total), s.speed())
+                let left = left_text(d.total - std.num.min(d.done, d.total), speed)
                 if !left.is_empty() {
                     words(mut v, "dot", "•", 13.0, REGULAR, FAINT)
                     words(mut v, "eta", left, 16.0, REGULAR, DIM)

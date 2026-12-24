@@ -131,6 +131,7 @@ pub enum Msg {
     ShowCollection { name: str }
     SortBy { by: Sort }
     Listed { on: bool }
+    Mosaic
     Find { text: str }
     InstalledOnly
     More
@@ -157,6 +158,10 @@ pub enum Msg {
     CancelSignIn
     SignOut
     KeyDraft { text: str }
+    /// The address of the Boys Night server.
+    NightDraft { text: str }
+    SaveNight
+    ForgetNight
     SaveKey
     ForgetKey
     OpenKeyPage
@@ -233,6 +238,14 @@ pub enum Act {
     Alert { text: str, page: Page }
     /// Downloads a newer Vapor.
     GetUpdate { release: Release }
+    /// A request to a private server, which is kept apart from the others.
+    FetchDirect { id: u64, url: str }
+    /// Reads which version of Boys Night is installed.
+    LookNight
+    /// Downloads, runs and deletes the Boys Night installer.
+    GetNight { url: str, sha256: str, size: u64 }
+    InstallNight { args: str }
+    DropNight
 }
 
 /// Why a request was made, so its reply can be filed.
@@ -261,6 +274,8 @@ pub enum Job {
     Prices { ids: Vec<u64> }
     /// Live version check for a Battle.net or Minecraft game.
     Version { key: str }
+    /// The newest Boys Night.
+    Night
 }
 
 @derive(Eq, Show)
@@ -275,6 +290,8 @@ pub enum Auth {
 pub struct Started {
     pub key: str
     pub at: u64
+    /// How many times.
+    pub count: u64 = 1
 }
 
 @derive(std.Json)
@@ -298,6 +315,8 @@ pub struct Saved {
     pub tray: bool = false
     pub installed_only: bool = false
     pub listed: bool = false
+    /// Shows the library as a mosaic, whatever `listed` says.
+    pub mosaic: bool = false
     /// Cover size: 0 small, 1 medium, 2 large.
     pub covers: u64 = 1
     pub notice_friends: bool = true
@@ -314,6 +333,8 @@ pub struct Saved {
     /// The last alert about popular games, and the last visit to the News page.
     pub popular_at: u64 = 0
     pub news_seen: u64 = 0
+    /// The address of the Boys Night server, or "". It is private, so it is never shown or sent on.
+    pub boys_night: str = ""
 }
 
 pub struct State {
@@ -452,6 +473,11 @@ pub struct State {
     pub update_at: u64 = 0
     pub updating: Updating = .No
 
+    pub night: Night = .Idle
+    /// The installed version of Boys Night, or "" when its folder doesn't say.
+    pub night_have: str = ""
+    pub night_draft: str = ""
+
     pub note: str = ""
     pub note_until: u64 = 0
 }
@@ -461,7 +487,7 @@ priv const LEAVING_FOR: u64 = 900
 priv const LEAVING_EVERY: u64 = 5
 /// Covers added to the library page at a time. The renderer holds at most 256 images.
 pub const PAGE_SIZE: u64 = 60
-priv const MAX_SHOWN: u64 = 180
+pub const MAX_SHOWN: u64 = 180
 priv const FRIENDS_EVERY: u64 = 30
 priv const NOTE_SECONDS: u64 = 6
 priv const SLIDE_SECONDS: u64 = 9
@@ -483,7 +509,7 @@ pub fn State.signed_in(s: State) -> bool { is_steam_id(s.saved.steam_id) }
 pub fn State.has_key(s: State) -> bool { is_api_key(s.key) }
 
 /// True while something may finish soon, so the main loop should look often.
-pub fn State.busy(s: State) -> bool { !s.jobs.is_empty() || !s.raw.is_empty() || s.auth != .Off || s.updating != .No || s.chat == .Loading && s.page == .Friends || s.items_due && s.now >= s.items_again }
+pub fn State.busy(s: State) -> bool { !s.jobs.is_empty() || !s.raw.is_empty() || s.auth != .Off || s.updating != .No || s.night != .Idle || s.chat == .Loading && s.page == .Friends || s.items_due && s.now >= s.items_again }
 
 /// The time on the wall, as seconds.
 pub fn State.wall(s: State, at: u64) -> u64 { if at == 0 { 0 } else { (std.num.max(at.to_i64() + s.zone, 1)).to_u64() } }
@@ -681,6 +707,7 @@ priv fn remove_now(mut s: State) {
         .Rsi => "Opening the RSI Launcher"
         .Epic => "Opening your Epic Games library"
         .Ea => "Opening EA's uninstaller for $name"
+        .BoysNight => "Opening the uninstaller for $name"
         .Riot => "Opening the Riot Client to uninstall $name"
         .Steam | .Blizzard => if by_hand { "Opening Battle.net" } else { "Opening ${Source.label(from)} to uninstall $name" }
     })
@@ -701,8 +728,23 @@ pub fn see_gone(mut s: State) {
     }
 }
 
+/// Remembers that a game was started now.
+priv fn mark_played(mut s: State, i: u64) {
+    let key = s.games[i].key.clone()
+    s.games[i].played_at = s.now
+    let count: u64 = 1
+    for p in s.saved.started { if p.key == key { count = p.count + 1 } }
+    s.saved.started.retain { p => p.key != key }
+    s.saved.started.push(Started { key: move key, at: s.now, count })
+    s.acts.push(.Save)
+}
+
 priv fn play(mut s: State, key: str) {
     let .Some(i) = find_game(s, key) else { return }
+    if s.games[i].source == .BoysNight {
+        play_night(mut s)
+        return
+    }
     let name = s.games[i].name.clone()
     let installed = s.games[i].installed
     if !run(mut s, s.games[i].launch.clone()) {
@@ -710,10 +752,7 @@ priv fn play(mut s: State, key: str) {
         return
     }
     if installed {
-        s.games[i].played_at = s.now
-        s.saved.started.retain { p => p.key != key }
-        s.saved.started.push(Started { key: key.clone(), at: s.now })
-        s.acts.push(.Save)
+        mark_played(mut s, i)
         // These launchers have no way to be told to start the game itself.
         say(mut s, if key == "minecraft:java" { "Opening the Minecraft Launcher. Press Play there." }
             else if s.games[i].source == .Rsi { "Opening the RSI Launcher. Press Launch Game there." } else { "Starting $name" })
@@ -833,6 +872,10 @@ priv fn update_game(mut s: State, key: str) {
     }
     let .Some(i) = game else { return }
     let g = s.games[i]
+    if g.source == .BoysNight {
+        play_night(mut s)
+        return
+    }
     if !run(mut s, g.launch.clone()) {
         say(mut s, "Vapor doesn't know how to update ${g.name}.")
         return
@@ -859,6 +902,7 @@ pub fn State.all_downloads(s: State) -> Vec<Download> {
     let out: Vec<Download> = []
     for d in s.downloads { out.push(s.moved(d)) }
     for d in s.other_updates { out.push(d.clone()) }
+    if night_download(s) is .Some(d) { out.push(d.clone()) }
     out.sort_by { a, b =>
         if a.running != b.running { if a.running { .Less } else { .Greater } }
         else { std.text.lower(a.name).cmp(std.text.lower(b.name)) }
@@ -869,11 +913,11 @@ pub fn State.all_downloads(s: State) -> Vec<Download> {
 pub fn State.download_of(s: State, key: str) -> Option<Download> {
     for d in s.downloads { if d.key == key { return .Some(s.moved(d)) } }
     for d in s.other_updates { if d.key == key { return .Some(d.clone()) } }
-    .None
+    if key == NIGHT_KEY { night_download(s) } else { .None }
 }
 
 /// Whether the Downloads tab has active downloads or pending updates waiting.
-pub fn downloads_waiting(s: State) -> bool { s.page != .Downloads && (!s.downloads.is_empty() || !s.other_updates.is_empty()) }
+pub fn downloads_waiting(s: State) -> bool { s.page != .Downloads && (!s.downloads.is_empty() || !s.other_updates.is_empty() || night_download(s) is .Some(_)) }
 
 /// Games that finished installing or updating in the last two weeks, newest first.
 pub fn completed(s: State) -> Vec<u64> {
@@ -987,7 +1031,8 @@ priv fn ask_items(mut s: State) {
     for g in s.games {
         want.push(s.shop(g))
         // Riot, Minecraft and Star Citizen aren't in the Steam store, and Vapor has their artwork.
-        if g.source == .Steam || g.source == .Riot || !g.cover.is_empty() || s.twins.contains(g.key) { continue }
+        // Boys Night is nobody else's business.
+        if g.source == .Steam || g.source == .Riot || g.source == .BoysNight || !g.cover.is_empty() || s.twins.contains(g.key) { continue }
         s.twins.insert(g.key.clone(), 0)
         let url = search_url(s.country, g.name)
         fetch(mut s, .Twin { key: g.key.clone(), name: g.name.clone() }, move url, "")
@@ -1197,6 +1242,11 @@ pub fn update(mut s: State, move msg: Msg) {
         .SortBy { by } => s.sort = by
         .Listed { on } => {
             s.saved.listed = on
+            s.saved.mosaic = false
+            s.acts.push(.Save)
+        }
+        .Mosaic => {
+            s.saved.mosaic = true
             s.acts.push(.Save)
         }
         .Find { text } => {
@@ -1256,6 +1306,9 @@ pub fn update(mut s: State, move msg: Msg) {
             s.acts.push(.ForgetChat)
         }
         .KeyDraft { text } => s.key_draft = move text
+        .NightDraft { text } => s.night_draft = move text
+        .SaveNight => save_night(mut s)
+        .ForgetNight => forget_night(mut s)
         .SaveKey => {
             let key = std.text.upper(s.key_draft.trim())
             if !is_api_key(key) {
@@ -1456,6 +1509,7 @@ pub fn on_time(mut s: State, now: u64) {
     if s.items_due { ask_items(mut s) }
     if s.update_at != 0 && now >= s.update_at { check_update(mut s, false) }
     if s.checks_at != 0 && now >= s.checks_at { check_versions(mut s) }
+    tend_night_check(mut s)
     tend_news(mut s)
     if !s.leaving.is_empty() && now >= s.leaving_at {
         // Someone who changed their mind in the launcher leaves nothing to wait for.
@@ -1631,6 +1685,10 @@ pub fn finish(mut s: State, id: u64, status: u32, move body: Vec<u8>) {
             let found: Option<Release> = if ok { read_release(body.view_of()) catch { std.json.Bad { .. } => .None } } else { .None }
             if found is .Some(r) { found_release(mut s, r, told) }
             else if told { say(mut s, "Vapor couldn't find out whether there is a newer version. Try again later.") }
+        }
+        .Night => {
+            let found: Option<Release> = if ok { read_release(body.view_of()) catch { std.json.Bad { .. } => .None } } else { .None }
+            night_answer(mut s, found)
         }
         // `news_reply` has filed these.
         .Press(_) | .Wishes | .Popular(_) | .Bargains(_) | .Prices(_) => {}

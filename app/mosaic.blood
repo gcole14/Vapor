@@ -1,0 +1,108 @@
+/// The library as a mosaic: every installed game at once, the most played ones large and in the
+/// middle, the rest smaller and around them.
+namespace vapor
+
+/// The widest and tallest a poster gets, in cells.
+priv const MOSAIC_MOST: u64 = 4
+/// A poster's height for each point of its width.
+pub const POSTER_TALL: f32 = 1.44
+/// What one start counts for, in minutes, when a launcher doesn't tell how long a game was played.
+priv const START_WORTH: u64 = 60
+
+/// Where one poster goes. It covers `side` by `side` cells.
+@derive(Copy, Eq, Show)
+pub struct Tile {
+    pub col: u64
+    pub row: u64
+    pub side: u64
+}
+
+/// `tiles` are in the order of the sides that were given.
+pub struct Mosaic {
+    pub cols: u64 = 0
+    pub rows: u64 = 0
+    /// The size of a cell, in points.
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub tiles: Vec<Tile> = []
+}
+
+/// How much a game is played, for comparing it with others. 0 when it never was.
+pub fn play_score(s: State, g: Game) -> u64 {
+    if g.minutes > 0 { return g.minutes }
+    for p in s.saved.started { if p.key == g.key { return p.count * START_WORTH } }
+    if g.played_at > 0 { 1 } else { 0 }
+}
+
+/// Positions in `games` of the installed games that pass the filters, most played first.
+pub fn mosaic_games(s: State) -> Vec<u64> {
+    let out = visible(s)
+    out.retain { i => s.games[i].installed }
+    let score: Vec<u64> = []
+    for g in s.games { score.push(play_score(s, g)) }
+    out.sort_by { a, b =>
+        if score[a] != score[b] { score[b].cmp(score[a]) }
+        else if s.games[a].played_at != s.games[b].played_at { s.games[b].played_at.cmp(s.games[a].played_at) }
+        else { a.cmp(b) }
+    }
+    out.truncate(MAX_SHOWN)
+    out
+}
+
+/// How large to show each of `list`, which is in the order of `mosaic_games`. It goes by rank, so
+/// that one game with a thousand hours doesn't make all the others equally small.
+pub fn mosaic_sides(s: State, list: Vec<u64>) -> Vec<u64> {
+    let played: u64 = 0
+    for i in list { if play_score(s, s.games[i]) > 0 { played += 1 } }
+    let large = 1 + (played + 9) / 10
+    let medium = large + (played + 3) / 4
+    let out: Vec<u64> = []
+    for n in 0..list.len() { out.push(if n >= played { 1 } else if n == 0 { MOSAIC_MOST } else if n < large { 3 } else if n < medium { 2 } else { 1 }) }
+    out
+}
+
+/// Puts posters on a grid, each as near to the middle as it still fits. `.None` when not all fit.
+priv fn mosaic_place(sides: Vec<u64>, cols: u64, rows: u64) -> Option<Vec<Tile>> {
+    let taken: Vec<bool> = []
+    for _ in 0..cols * rows { taken.push(false) }
+    let out: Vec<Tile> = []
+    for side in sides {
+        if side > cols || side > rows { return .None }
+        let best: Option<Tile> = .None
+        let least: f32 = 1000.0
+        for row in 0..rows - side + 1 {
+            for col in 0..cols - side + 1 {
+                // How far the poster's middle is from the grid's, where 1 is the edge either way.
+                let x = (col * 2 + side).to_f32() / cols.to_f32() - 1.0
+                let y = (row * 2 + side).to_f32() / rows.to_f32() - 1.0
+                let far = x * x + y * y
+                if far >= least { continue }
+                let free = true
+                for r in row..row + side { for c in col..col + side { if taken[r * cols + c] { free = false } } }
+                if free {
+                    least = far
+                    best = .Some(Tile { col, row, side })
+                }
+            }
+        }
+        let .Some(t) = best else { return .None }
+        for r in t.row..t.row + side { for c in t.col..t.col + side { taken[r * cols + c] = true } }
+        out.push(t)
+    }
+    .Some(move out)
+}
+
+/// Fits posters into `w` by `h` points, as large as they will go.
+pub fn mosaic_fit(sides: Vec<u64>, w: f32, h: f32, gap: f32) -> Mosaic {
+    let need: u64 = 0
+    for side in sides { need += side * side }
+    for rows in MOSAIC_MOST..100 {
+        let ch = (h + gap) / rows.to_f32() - gap
+        if ch < 4.0 { break }
+        let cw = ch / POSTER_TALL
+        let cols = ((w + gap) / (cw + gap)).to_u64()
+        if cols * rows < need { continue }
+        if mosaic_place(sides, cols, rows) is .Some(tiles) { return Mosaic { cols, rows, w: cw, h: ch, tiles: tiles.clone() } }
+    }
+    Mosaic {}
+}

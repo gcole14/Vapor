@@ -1,0 +1,231 @@
+/// Boys Night, a private game that Vapor installs and updates itself. The player names its server
+/// in Settings. The address is only kept in `settings.json`, and no message here may contain it.
+namespace vapor
+
+pub const NIGHT: str = "Boys Night"
+/// The key of the game, and of its entry in the library.
+pub const NIGHT_KEY: str = "boysnight"
+priv const NIGHT_SILENT: str = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"
+/// How long to wait for the server before the game starts without an answer. `now` counts whole
+/// seconds, so this is between four and five.
+priv const NIGHT_PATIENCE: u64 = 5
+priv const ADDRESS_MARKS: str = "-._~!$$&'()*+,;=:/%"
+
+/// How far a Play or an Install has come.
+@derive(Copy, Eq, Show)
+pub enum Night {
+    Idle
+    /// Asking the server which version is the newest, until `until`.
+    Checking { until: u64 }
+    Fetching { size: u64, got: u64 }
+    /// The installer is running. `first` when the game wasn't there before.
+    Installing { size: u64, first: bool }
+}
+
+priv fn plain_letter(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 }
+
+/// A server address without spaces around it or slashes after it. `.None` unless it is https with
+/// nothing but a name, a port and a path.
+pub fn clean_address(text: str) -> Option<str> {
+    let t = text.trim()
+    let marks = std.bytes.of_str(ADDRESS_MARKS)
+    for b in std.bytes.of_str(t) { if !plain_letter(b) && !marks.contains(b) { return .None } }
+    while t.ends_with("/") { t = t[..t.len() - 1].clone() }
+    if t.len() < 9 || t.len() > 500 || std.text.lower(t[..8]) != "https://" { return .None }
+    let rest = t[8..].clone()
+    let server = rest[..rest.find("/") ?? rest.len()].clone()
+    let parts = server.split(":")
+    if parts.len() > 2 { return .None }
+    let name = parts[0].clone()
+    if name.is_empty() || name.len() > 253 || name.starts_with(".") || name.starts_with("-") { return .None }
+    for b in std.bytes.of_str(name) { if !plain_letter(b) && b != 45 && b != 46 { return .None } }
+    if parts.len() == 2 {
+        let port = parts[1].clone()
+        if port.is_empty() || port.len() > 5 { return .None }
+        for b in std.bytes.of_str(port) { if b < 48 || b > 57 { return .None } }
+        let n = std.text.parse_u64(port) ?? 0
+        if n == 0 || n > 65535 { return .None }
+    }
+    .Some("https://$rest")
+}
+
+pub fn night_newest_url(address: str) -> str { "$address/latest.json" }
+
+/// Made from the saved address and a version that `read_release` has checked, never from a link in
+/// `latest.json`.
+pub fn night_installer_url(address: str, r: Release) -> str { "$address/BoysNight-Setup-${r.version}.exe" }
+
+/// Whether `r` should replace what is installed. `have` is "" after an update that was interrupted.
+pub fn night_due(r: Release, have: str) -> bool { version_parts(have) is .None || newer(r.version, have) }
+
+// ------------------------------------------------------------------------------------- on disk
+
+/// The game in its folder, or one to install when there is a server to get it from.
+pub fn night_scan(dir: str, address: str) -> Option<Game> needs { std.sys.Fs } {
+    let exe = "$dir/BoysNight.exe"
+    let here = std.sys.Fs.exists(exe) ?? false
+    if !here && address.is_empty() { return .None }
+    let g = Game { key: NIGHT_KEY.clone(), source: .BoysNight, id: NIGHT_KEY.clone(), name: NIGHT.clone(), installed: here }
+    if here {
+        g.dir = dir.clone()
+        g.launch = .Exe { path: exe.clone(), args: "" }
+        g.icon = move exe
+    }
+    .Some(move g)
+}
+
+/// What the game's folder says is installed, or "" when it doesn't say.
+pub fn night_version(dir: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text("$dir/version.txt") ?? "").trim() }
+
+// ------------------------------------------------------------------------------------- settings
+
+/// Whether to mention Boys Night anywhere but at the field for its address.
+pub fn night_shown(s: State) -> bool { !s.saved.boys_night.is_empty() || s.local.any({ g => g.source == .BoysNight }) }
+
+/// The launchers to list, which leaves out Boys Night for everyone who doesn't have it.
+pub fn sources(s: State) -> Vec<Source> {
+    let out: Vec<Source> = []
+    for source in SOURCES { if source != .BoysNight || night_shown(s) { out.push(source) } }
+    out
+}
+
+/// The address may not change under a check or a download.
+priv fn night_settled(mut s: State) -> bool {
+    if s.night == .Idle { return true }
+    say(mut s, "Vapor is busy with $NIGHT. Try again in a moment.")
+    false
+}
+
+pub fn save_night(mut s: State) {
+    if !night_settled(mut s) { return }
+    let .Some(address) = clean_address(s.night_draft) else {
+        say(mut s, "That address won't work. It has to start with https:// and can't have a sign-in, a ? or a # in it.")
+        return
+    }
+    s.saved.boys_night = move address
+    s.night_draft = ""
+    s.acts.push(.Save)
+    s.acts.push(.Scan)
+    say(mut s, "Server saved. $NIGHT is in your library.")
+}
+
+pub fn forget_night(mut s: State) {
+    if !night_settled(mut s) { return }
+    s.saved.boys_night = ""
+    s.night_draft = ""
+    if s.filter == .Some(.BoysNight) { s.filter = .None }
+    s.acts.push(.Save)
+    s.acts.push(.Scan)
+}
+
+// ------------------------------------------------------------------------------ play and update
+
+priv fn night_installed(s: State) -> bool { if find_game(s, NIGHT_KEY) is .Some(i) { s.games[i].installed } else { false } }
+
+/// Play or Install. Does nothing while an earlier one is still going.
+pub fn play_night(mut s: State) {
+    if s.night != .Idle { return }
+    if s.saved.boys_night.is_empty() {
+        start_night(mut s, "Starting $NIGHT")
+        return
+    }
+    s.night = .Checking { until: s.now + NIGHT_PATIENCE }
+    // Someone may have run the installer by hand since the last scan.
+    s.acts.push(.LookNight)
+    let id = s.next_job
+    s.next_job += 1
+    s.jobs.insert(id, .Night)
+    s.acts.push(.FetchDirect { id, url: night_newest_url(s.saved.boys_night) })
+    say(mut s, if night_installed(s) { "Checking for a $NIGHT update" } else { "Looking for $NIGHT" })
+}
+
+/// Starts the installed game, and says `note`.
+priv fn start_night(mut s: State, move note: str) {
+    s.night = .Idle
+    let .Some(i) = find_game(s, NIGHT_KEY) else { return }
+    if !run(mut s, s.games[i].launch.clone()) { return }
+    mark_played(mut s, i)
+    say(mut s, move note)
+}
+
+/// Takes the server's answer, or `.None` when there was none that makes sense.
+pub fn night_answer(mut s: State, found: Option<Release>) {
+    if !(s.night is .Checking(_)) { return }
+    let here = night_installed(s)
+    let .Some(r) = found else {
+        if here { start_night(mut s, "Couldn't check for an update. Starting $NIGHT.") } else {
+            s.night = .Idle
+            say(mut s, "The $NIGHT server didn't answer properly. Check that Tailscale is connected.")
+        }
+        return
+    }
+    if here && !night_due(r, s.night_have) {
+        start_night(mut s, "Starting $NIGHT")
+        return
+    }
+    s.night = .Fetching { size: r.size, got: 0 }
+    s.acts.push(.GetNight { url: night_installer_url(s.saved.boys_night, r), sha256: r.sha256.clone(), size: r.size })
+    say(mut s, if here { "Updating $NIGHT to ${r.version}" } else { "Downloading $NIGHT" })
+}
+
+/// Stops waiting for a server that takes too long.
+pub fn tend_night_check(mut s: State) {
+    let .Checking { until } = s.night else { return }
+    if s.now < until { return }
+    // A late reply then has nowhere to go.
+    s.jobs.retain { _, j => j != .Night }
+    night_answer(mut s, .None)
+}
+
+/// Takes how the download is doing, as `vapor_update_state` tells it.
+pub fn night_moved(mut s: State, state: i32, got: u64) {
+    let .Fetching { size, got: _ } = s.night else { return }
+    if state == 1 { s.night = .Fetching { size, got } }
+    if state == 2 {
+        let first = !night_installed(s)
+        s.night = .Installing { size, first }
+        // With /PLAY=1 the installer starts the game, also when the update fails.
+        s.acts.push(.InstallNight { args: if first { NIGHT_SILENT.clone() } else { "$NIGHT_SILENT /PLAY=1" } })
+    }
+    if state == 3 { night_failed(mut s) }
+}
+
+/// The installer didn't arrive as it should, or Windows wouldn't start it. It never ran.
+pub fn night_failed(mut s: State) {
+    if s.night == .Idle { return }
+    s.acts.push(.DropNight)
+    if night_installed(s) { start_night(mut s, "The update didn't work. Starting the $NIGHT you have.") } else {
+        s.night = .Idle
+        say(mut s, "$NIGHT didn't download properly. Try again later.")
+    }
+}
+
+/// The installer has ended.
+pub fn night_exited(mut s: State, code: u32) {
+    let .Installing { size: _, first } = s.night else { return }
+    s.night = .Idle
+    s.acts.push(.DropNight)
+    s.acts.push(.Scan)
+    s.disks_at = 0
+    if first {
+        s.acts.push(.Notify { text: if code == 0 { "$NIGHT is ready to play" } else { "$NIGHT couldn't be installed. Try again later." } })
+        return
+    }
+    if code != 0 {
+        s.acts.push(.Notify { text: "Close $NIGHT to update" })
+        return
+    }
+    if find_game(s, NIGHT_KEY) is .Some(i) { mark_played(mut s, i) }
+    say(mut s, "$NIGHT is up to date")
+}
+
+/// The download or install as the Downloads page and the Play buttons show it.
+pub fn night_download(s: State) -> Option<Download> {
+    let d = Download { id: NIGHT_KEY.clone(), key: NIGHT_KEY.clone(), name: NIGHT.clone(), source: .BoysNight, running: true, installed: night_installed(s) }
+    match s.night {
+        .Fetching { size, got } => { d.total = size; d.done = std.num.min(got, size) }
+        .Installing { size, first } => { d.total = size; d.done = size; d.installed = !first }
+        .Idle | .Checking(_) => return .None
+    }
+    .Some(move d)
+}

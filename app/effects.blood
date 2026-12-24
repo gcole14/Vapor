@@ -17,6 +17,8 @@ pub struct Places {
     pub minecraft: str
     /// Where the RSI Launcher keeps its logs.
     pub rsi: str
+    /// Where Boys Night installs itself.
+    pub night: str
     /// Windows' own icon font.
     pub icons: str
     /// This program.
@@ -44,6 +46,7 @@ pub fn find_places() -> Places needs { std.sys.Env, std.sys.Process, std.sys.Fs 
         programs: [slashes(std.sys.Env.var("ProgramFiles") ?? "C:/Program Files"), slashes(std.sys.Env.var("ProgramFiles(x86)") ?? "C:/Program Files (x86)")]
         minecraft: "${slashes(std.sys.Env.var("APPDATA") ?? ".")}/.minecraft"
         rsi: "${slashes(std.sys.Env.var("APPDATA") ?? ".")}/rsilauncher/logs"
+        night: "${slashes(std.sys.Env.var("LOCALAPPDATA") ?? ".")}/Programs/BoysNight"
         // Windows 10 has an older one, with the same pictures at the same places.
         icons: if std.sys.Fs.exists("${slashes(std.sys.Env.var("SystemRoot") ?? "C:/Windows")}/Fonts/SegoeIcons.ttf") ?? false { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" }
         exe: std.sys.Process.self_path() ?? ""
@@ -52,6 +55,9 @@ pub fn find_places() -> Places needs { std.sys.Env, std.sys.Process, std.sys.Fs 
     std.sys.Fs.make_dir_all("${places.home}/fonts") ?? ()
     // Left by the update that started this version.
     std.sys.Fs.remove(installer_path(places)) ?? ()
+    // Left when Vapor closed during a download or an install.
+    std.sys.Fs.remove("${night_path(places)}.part") ?? ()
+    std.sys.Fs.remove(night_path(places)) ?? ()
     places
 }
 
@@ -82,6 +88,8 @@ pub fn unpack_fonts(at: Places) -> Vec<str> needs { std.sys.Fs, HostSys } {
 pub fn load_settings(mut s: State, at: Places) needs { std.sys.Fs, HostSys } {
     let text = std.sys.Fs.read_regular_bounded("${at.home}/settings.json", MAX_FILE) catch { std.sys.IoError { .. } => return }
     s.saved = std.json.decode_bytes<Saved>(text.view_of()) catch { std.json.Bad { .. } => Saved {} }
+    // The file may have been edited by hand.
+    s.saved.boys_night = clean_address(s.saved.boys_night) ?? ""
     let sealed = std.sys.Fs.read_regular_bounded("${at.home}/steam-key.bin", MAX_FILE) catch { std.sys.IoError { .. } => return }
     let key = unseal(sealed.view_of())
     if is_api_key(key) { s.key = move key }
@@ -107,6 +115,8 @@ pub fn scan(mut s: State, at: Places) needs { std.sys.Fs, HostSys } {
     let drives: Vec<str> = []
     for d in s.disks { drives.push(d.letter.clone()) }
     for g in rsi_scan(at.rsi, drives, programs) { s.local.push(g.clone()) }
+    if night_scan(at.night, s.saved.boys_night) is .Some(g) { s.local.push(g.clone()) }
+    s.night_have = night_version(at.night)
     for i in 0..s.local.len() { s.local[i].remove = remover(s.local[i], programs) }
     let checks = blizzard_checks("${at.program_data}/Battle.net/Agent/product.db")
     if minecraft_java_check(at.minecraft) is .Some(c) { checks.push(move c) }
@@ -155,6 +165,20 @@ pub fn act(mut s: State, at: Places) needs { std.sys.Fs, std.sys.Random, HostSys
             .Fetch { id, url, body } => if HostSys.http_start(id, std.bytes.of_str(url), std.bytes.of_str(body)) == 0 {
                 finish(mut s, id, 0, [])
             }
+            .FetchDirect { id, url } => if HostSys.http_direct(id, std.bytes.of_str(url)) == 0 { finish(mut s, id, 0, []) }
+            .LookNight => {
+                s.night_have = night_version(at.night)
+                let here = std.sys.Fs.exists("${at.night}/BoysNight.exe") ?? false
+                if !s.local.any({ g => g.source == .BoysNight && g.installed == here }) { scan(mut s, at) }
+            }
+            .GetNight { url, sha256, size } => {
+                std.sys.Fs.make_dir_all("${at.home}/update") ?? ()
+                let path = night_path(at)
+                std.sys.Fs.remove(path) ?? ()
+                if HostSys.update_fetch(NIGHT_SLOT, std.bytes.of_str(url), std.bytes.of_str(path), std.bytes.of_str(sha256), size) == 0 { night_failed(mut s) }
+            }
+            .InstallNight { args } => if HostSys.installer_start(std.bytes.of_str(night_path(at)), std.bytes.of_str(args)) == 0 { night_failed(mut s) }
+            .DropNight => std.sys.Fs.remove(night_path(at)) ?? ()
             .Listen => listen(mut s)
             .StopListening => HostSys.auth_stop()
             .Save => std.sys.Fs.write_atomic("${at.home}/settings.json", std.bytes.of_str(std.json.encode(s.saved))) catch { std.sys.IoError { .. } => {
@@ -178,7 +202,7 @@ pub fn act(mut s: State, at: Places) needs { std.sys.Fs, std.sys.Random, HostSys
                 std.sys.Fs.make_dir_all("${at.home}/update") ?? ()
                 let url = installer_url(release)
                 let path = installer_path(at)
-                if HostSys.update_fetch(std.bytes.of_str(url), std.bytes.of_str(path), std.bytes.of_str(release.sha256), release.size) == 0 {
+                if HostSys.update_fetch(VAPOR_SLOT, std.bytes.of_str(url), std.bytes.of_str(path), std.bytes.of_str(release.sha256), release.size) == 0 {
                     update_failed(mut s, "Vapor couldn't start the update.")
                 }
             }
@@ -193,12 +217,32 @@ pub fn act(mut s: State, at: Places) needs { std.sys.Fs, std.sys.Random, HostSys
 
 priv fn installer_path(at: Places) -> str { "${at.home}/update/Vapor-Setup.exe" }
 
+priv fn night_path(at: Places) -> str { "${at.home}/update/BoysNight-Setup.exe" }
+
+/// Downloads in `host/vapor_update.c` that can go on at the same time.
+priv const VAPOR_SLOT: u32 = 0
+priv const NIGHT_SLOT: u32 = 1
+
+/// Follows the download of Boys Night, and then its installer.
+pub fn tend_night(mut s: State) needs { HostSys } {
+    if s.night is .Fetching { size: _, got: _ } {
+        let got: u64 = 0
+        let state = HostSys.update_state(NIGHT_SLOT, mut got)
+        night_moved(mut s, state, got)
+        return
+    }
+    if s.night is .Installing { size: _, first: _ } {
+        let code: u32 = 0
+        if HostSys.installer_state(mut code) == 2 { night_exited(mut s, code) }
+    }
+}
+
 /// Follows the download of a newer Vapor and starts its installer. True when Vapor should close
 /// to make way for it.
 pub fn tend_update(mut s: State, at: Places) -> bool needs { HostSys } {
     if !(s.updating is .Fetching(_)) { return false }
     let got: u64 = 0
-    let state = HostSys.update_state(mut got)
+    let state = HostSys.update_state(VAPOR_SLOT, mut got)
     if state == 1 {
         let size = if s.update is .Some(r) { r.size } else { 0 }
         s.updating = .Fetching { percent: if size == 0 { 0 } else { std.num.min(got * 100 / size, 100) } }
