@@ -1,5 +1,10 @@
 # What's new
 
+## 0.10.1
+
+- **Boys Night** now automatically uses its bundled cover and backdrop artwork from its install folder. Custom artwork chosen in **Manage** still takes precedence, and clicking **Reset** restores the official default.
+- Updating **Boys Night** now immediately refreshes its cached icon, cover, and backdrop artwork.
+
 ## 0.10.0
 
 - **Hide games** from your library, Home and Quick Launch from a game's **…** menu or **Manage** tab, and view or restore them under **Filter › Hidden games**.

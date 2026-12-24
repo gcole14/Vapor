@@ -67,9 +67,13 @@ pub fn night_scan(dir: str, address: str) -> Option<Game> needs { std.sys.Fs } {
     if !here && address.is_empty() { return .None }
     let g = Game { key: NIGHT_KEY.clone(), source: .BoysNight, id: NIGHT_KEY.clone(), name: NIGHT.clone(), installed: here }
     if here {
+        let cover = "$dir/cover.png"
+        let backdrop = "$dir/backdrop.png"
         g.dir = dir.clone()
         g.launch = .Exe { path: exe.clone(), args: "" }
         g.icon = move exe
+        if std.sys.Fs.exists(cover) ?? false { g.cover = move cover }
+        if std.sys.Fs.exists(backdrop) ?? false { g.hero = move backdrop }
     }
     .Some(move g)
 }
@@ -205,6 +209,18 @@ pub fn night_failed(mut s: State) {
     }
 }
 
+priv fn evict_night_art(mut s: State, g: Game) {
+    evict_art(mut s, icon_src(g.icon))
+    evict_art(mut s, g.cover)
+    evict_art(mut s, g.hero)
+    evict_art(mut s, g.wide)
+    if !g.dir.is_empty() {
+        evict_art(mut s, icon_src("${g.dir}/BoysNight.exe"))
+        evict_art(mut s, "${g.dir}/cover.png")
+        evict_art(mut s, "${g.dir}/backdrop.png")
+    }
+}
+
 /// The installer has ended.
 pub fn night_exited(mut s: State, code: u32) {
     let .Installing { size: _, first } = s.night else { return }
@@ -212,6 +228,9 @@ pub fn night_exited(mut s: State, code: u32) {
     s.acts.push(.DropNight)
     s.acts.push(.Scan)
     s.disks_at = 0
+    if code == 0 {
+        if find_game(s, NIGHT_KEY) is .Some(i) { evict_night_art(mut s, s.games[i].clone()) }
+    }
     if first {
         s.acts.push(.Notify { text: if code == 0 { "$NIGHT is ready to play" } else { "$NIGHT couldn't be installed. Try again later." } })
         return

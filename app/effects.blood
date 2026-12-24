@@ -425,7 +425,7 @@ priv fn bare(src: str) -> str { if src.starts_with(FULL_PREFIX) { src[FULL_PREFI
 
 /// Starts loading what the page needs, and lets go of what it doesn't when space runs short.
 pub fn queue_art(mut s: State, at: Places, turn: u64) -> Vec<ui.ImageId> needs { std.sys.Fs } {
-    let gone: Vec<ui.ImageId> = []
+    let gone = std.mem.take(mut s.stale_art)
     for w in wanted(s) {
         match s.art.lookup_str(w.src) {
             .Some(.Ready { image, w: iw, h: ih, used: _ }) => s.art.insert(w.src.clone(), .Ready { image, w: iw, h: ih, used: turn })

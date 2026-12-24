@@ -243,11 +243,76 @@ test "Boys Night is found in its folder, with or without a version" {
         std.sys.Fs.make_dir_all("L/BoysNight")?
         std.sys.write_text("L/BoysNight/BoysNight.exe", "x")?
         let .Some(g) = night_scan("L/BoysNight", "") else { fail std.Malformed { at: 0 } }
-        assert g.installed && g.launch == .Exe { path: "L/BoysNight/BoysNight.exe", args: "" } && night_version("L/BoysNight") == ""
+        assert g.installed && g.launch == .Exe { path: "L/BoysNight/BoysNight.exe", args: "" } && g.cover == "" && g.hero == "" && night_version("L/BoysNight") == ""
         std.sys.write_text("L/BoysNight/version.txt", "2026.1223.8")?
         assert night_version("L/BoysNight") == "2026.1223.8"
 
         let programs = read_programs("BoysNight_is1\tC:\\Users\\a\\BoysNight\\\t\"C:\\Users\\a\\BoysNight\\unins000.exe\"")
         assert remover(g, programs) == .Exe { path: "C:/Users/a/BoysNight/unins000.exe", args: "" } && remover(away, programs) == .Nothing
     }
+}
+
+test "Boys Night uses bundled cover and backdrop unless the player overrides them" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("L/BoysNight")?
+        std.sys.write_text("L/BoysNight/BoysNight.exe", "x")?
+        let .Some(plain) = night_scan("L/BoysNight", "") else { fail std.Malformed { at: 0 } }
+        assert plain.cover == "" && plain.hero == ""
+
+        std.sys.write_text("L/BoysNight/cover.png", "cover")?
+        let .Some(half) = night_scan("L/BoysNight", "") else { fail std.Malformed { at: 0 } }
+        assert half.cover == "L/BoysNight/cover.png" && half.hero == ""
+
+        std.sys.write_text("L/BoysNight/backdrop.png", "hero")?
+        let .Some(g) = night_scan("L/BoysNight", "") else { fail std.Malformed { at: 0 } }
+        assert g.cover == "L/BoysNight/cover.png" && g.hero == "L/BoysNight/backdrop.png"
+
+        let s = State.new()
+        s.local = [g.clone()]
+        rebuild(mut s)
+        assert cover_of(s, s.games[0]) == "L/BoysNight/cover.png" && hero_of(s, s.games[0]) == "L/BoysNight/backdrop.png"
+
+        set_custom_art(mut s, NIGHT_KEY, false, "C:/Custom/cover.png")
+        set_custom_art(mut s, NIGHT_KEY, true, "C:/Custom/hero.png")
+        assert cover_of(s, s.games[0]) == "C:/Custom/cover.png" && hero_of(s, s.games[0]) == "C:/Custom/hero.png"
+
+        update(mut s, .ClearCustomArt { key: NIGHT_KEY.clone(), hero: false })
+        assert cover_of(s, s.games[0]) == "L/BoysNight/cover.png" && hero_of(s, s.games[0]) == "C:/Custom/hero.png"
+
+        update(mut s, .ClearCustomArt { key: NIGHT_KEY.clone(), hero: true })
+        assert cover_of(s, s.games[0]) == "L/BoysNight/cover.png" && hero_of(s, s.games[0]) == "L/BoysNight/backdrop.png"
+        assert s.saved.art_overrides.is_empty()
+    }
+}
+
+test "a successful Boys Night update evicts cached icon, cover and hero art" {
+    let s = night_state(true, "2026.1223.7")
+    s.local[0].dir = "C:/B"
+    s.local[0].icon = "C:/B/BoysNight.exe"
+    s.local[0].cover = "C:/B/cover.png"
+    s.local[0].hero = "C:/B/backdrop.png"
+    rebuild(mut s)
+    let icon_key = icon_src("C:/B/BoysNight.exe")
+    let cover_key = "C:/B/cover.png"
+    let hero_key = "C:/B/backdrop.png"
+    let other_key = "C:/Custom/cover.png"
+    s.art.insert(icon_key.clone(), .Ready { image: ui.ImageId.none(), w: 128.0, h: 128.0, used: 1 })
+    s.art.insert(cover_key.clone(), .Ready { image: ui.ImageId.none(), w: 400.0, h: 600.0, used: 1 })
+    s.art.insert(hero_key.clone(), .Failed)
+    s.art.insert(other_key.clone(), .Ready { image: ui.ImageId.none(), w: 400.0, h: 600.0, used: 1 })
+    s.raw.push(RawArt { src: cover_key.clone(), kind: .Cover, fresh: false, bytes: [] })
+    s.raw.push(RawArt { src: other_key.clone(), kind: .Cover, fresh: false, bytes: [] })
+
+    // A failed update leaves cached artwork alone.
+    night_reply(mut s, 200, night_json("2026.1223.8"))
+    night_moved(mut s, 2, 1000)
+    night_exited(mut s, 7)
+    assert s.art.contains(icon_key) && s.art.contains(cover_key) && s.art.contains(hero_key) && s.raw.len() == 2
+
+    // A successful update drops Boys Night's icon, cover and hero (and pending decodes), keeping overrides.
+    night_reply(mut s, 200, night_json("2026.1223.8"))
+    night_moved(mut s, 2, 1000)
+    night_exited(mut s, 0)
+    assert !s.art.contains(icon_key) && !s.art.contains(cover_key) && !s.art.contains(hero_key)
+    assert s.art.contains(other_key) && s.raw.len() == 1 && s.raw[0].src == other_key
 }

@@ -1,7 +1,7 @@
 /// Settings, in sections.
 namespace vapor
 
-pub const VERSION: str = "0.10.0"
+pub const VERSION: str = "0.10.1"
 
 fn section_icon(x: Section) -> str {
     match x {

@@ -519,6 +519,8 @@ pub struct State {
 
     pub art: std.Map<str, Art>
     pub raw: Vec<RawArt> = []
+    /// Uploaded textures evicted from `art` that the window should release on the next frame.
+    pub stale_art: Vec<ui.ImageId> = []
 
     pub news_tab: NewsTab = .All
     pub news_shown: u64 = NEWS_ROWS
@@ -1023,6 +1025,17 @@ pub fn set_custom_art(mut s: State, key: str, hero: bool, path: str) {
     if !norm.is_empty() { let _ = s.art.remove(norm) }
     s.acts.push(.Save)
     say(mut s, if norm.is_empty() { if hero { "Backdrop reset" } else { "Cover reset" } } else { if hero { "Backdrop updated" } else { "Cover updated" } })
+}
+
+/// Removes `src` from the in-memory artwork cache and pending decode queue, scheduling any
+/// uploaded texture to be released on the next frame.
+pub fn evict_art(mut s: State, src: str) {
+    if src.is_empty() { return }
+    if s.art.lookup_str(src) is .Some(.Ready { image, w: _, h: _, used: _ }) {
+        if !image.is_none() { s.stale_art.push(image) }
+    }
+    let _ = s.art.remove(src)
+    s.raw.retain { r => r.src != src }
 }
 
 /// Sets the picked .exe path in the Add Game dialog and suggests a name if none was typed.
