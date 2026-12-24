@@ -96,6 +96,7 @@ pub fn remover(g: Game, programs: Vec<Program>) -> Launch {
         // Windows only lists the launcher, which does the rest itself.
         .Rsi => g.launch.clone()
         .BoysNight => keyed_remover("BoysNight_is1", programs)
+        .Custom => .Nothing
     }
 }
 
@@ -124,6 +125,7 @@ pub fn removal_words(g: Game) -> (str, str) {
         } else { ("Vapor will open Windows' list of apps. Find ${g.name} there and choose Uninstall. Worlds and progress saved on this PC may be removed with it.", "Open Windows Settings") }
         .Rsi => ("Only the RSI Launcher can uninstall Star Citizen. Vapor will open it. There, open the game's settings and choose Uninstall Game.", "Open RSI Launcher")
         .BoysNight => ("$NIGHT's uninstaller will open to remove the game.", "Uninstall")
+        .Custom => ("Removes this game from Vapor. Its files stay on your PC.", "Remove")
     }
 }
 

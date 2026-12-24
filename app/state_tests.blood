@@ -252,9 +252,9 @@ test "Escape closes one thing at a time" {
     rebuild(mut s)
     s.page = .Library
     update(mut s, .OpenGame { key: "steam:1" })
-    update(mut s, .Zoom { src: "x" })
+    update(mut s, .Zoom { list: ["x"], ix: 0 })
     update(mut s, .Palette)
-    update(mut s, .Zoom { src: "x" })
+    update(mut s, .Zoom { list: ["x"], ix: 0 })
     update(mut s, .Menu { which: .More })
     update(mut s, .Back)
     assert s.menu == .Closed && s.palette
@@ -486,4 +486,163 @@ test "the chat page's title says who has written" {
     chat_title(mut s, "Pal says...")
     update(mut s, .PickFriend { id: PAL.clone() })
     assert s.unread.is_empty()
+}
+
+test "friends unread badge lights up outside Friends page" {
+    let s = signed_in()
+    load_friends(mut s, "{\"steamid\":\"$PAL\",\"personaname\":\"Pal\",\"personastate\":1}")
+    update(mut s, .Go { page: .Home })
+    assert !friends_waiting(s)
+    chat_title(mut s, "Pal says...")
+    assert friends_waiting(s)
+    update(mut s, .Go { page: .Friends })
+    assert !friends_waiting(s)
+}
+
+test "library sort and window geometry persist through Saved" {
+    let s = State.new()
+    update(mut s, .SortBy { by: .Size })
+    assert s.sort == .Size && s.saved.sort == "Size" && s.acts.contains(.Save)
+    s.saved.win_x = 120
+    s.saved.win_y = 80
+    s.saved.win_w = 1600
+    s.saved.win_h = 920
+    s.saved.win_max = true
+    let back = std.json.decode<Saved>(std.json.encode(s.saved))?
+    assert back.sort == "Size" && back.win_w == 1600 && back.win_max
+    let s2 = State.new()
+    s2.saved = move back
+    start(mut s2)
+    assert s2.sort == .Size
+}
+
+test "clicking a drive filters library to that drive sorted by size" {
+    let s = State.new()
+    let a = steam("1", "Small C")
+    a.dir = "C:/Games/Small"
+    a.bytes = 100
+    let b = steam("2", "Big D")
+    b.dir = "D:/Games/Big"
+    b.bytes = 5000
+    let c = steam("3", "Small D")
+    c.dir = "d:/Games/Tiny"
+    c.bytes = 200
+    s.local = [move a, move b, move c]
+    rebuild(mut s)
+    update(mut s, .FilterDrive { letter: "D:" })
+    assert s.page == .Library && s.drive == "D:" && s.sort == .Size
+    let list = visible(s)
+    assert list.len() == 2 && s.games[list[0]].name == "Big D" && s.games[list[1]].name == "Small D"
+    update(mut s, .ClearDrive)
+    assert s.drive.is_empty() && visible(s).len() == 3
+}
+
+test "hiding games removes them from library, Home and Quick Launch until shown" {
+    let s = State.new()
+    let a = steam("1", "Alpha")
+    a.played_at = 500
+    let b = steam("2", "Beta")
+    b.played_at = 400
+    s.local = [move a, move b]
+    rebuild(mut s)
+    assert visible(s).len() == 2 && featured(s) == .Some(0) && palette_hits(s).len() == 2
+    update(mut s, .ToggleHidden { key: "steam:1" })
+    assert s.is_hidden("steam:1") && visible(s).len() == 1 && count_from(s, .None) == 1
+    assert featured(s) == .Some(1) && palette_hits(s).len() == 1
+    update(mut s, .ShowHidden)
+    assert visible(s).len() == 1 && s.games[visible(s)[0]].key == "steam:1"
+    update(mut s, .ToggleHidden { key: "steam:1" })
+    assert !s.is_hidden("steam:1") && !s.show_hidden && visible(s).len() == 2
+}
+
+test "custom games and custom artwork integrate with library and rebuild" {
+    let s = State.new()
+    s.now = 2000
+    assert exe_stem("C:\\Games\\Hollow\\Silksong.exe") == "Silksong"
+    update(mut s, .OpenAddGame)
+    assert s.adding_game
+    set_custom_exe(mut s, "D:\\Indie\\Hades\\Hades.exe")
+    assert s.custom_exe == "D:/Indie/Hades/Hades.exe" && s.custom_name == "Hades"
+    update(mut s, .CustomArgs { text: "--windowed" })
+    update(mut s, .SaveCustomGame)
+    assert !s.adding_game && s.saved.custom.len() == 1 && sources(s).contains(.Custom)
+    let key = "custom:${s.saved.custom[0].id}"
+    assert s.open_game == key && find_game(s, key) is .Some(_)
+    let gi = find_game(s, key) ?? 0
+    assert s.games[gi].dir == "D:/Indie/Hades" && s.games[gi].launch == .Exe { path: "D:/Indie/Hades/Hades.exe", args: "--windowed" }
+
+    set_custom_art(mut s, key, false, "C:\\Art\\cover.png")
+    set_custom_art(mut s, key, true, "C:\\Art\\hero.jpg")
+    assert cover_of(s, s.games[gi]) == "C:/Art/cover.png"
+    assert hero_of(s, s.games[gi]) == "C:/Art/hero.jpg"
+    assert wide_of(s, s.games[gi]) == "C:/Art/hero.jpg"
+    update(mut s, .ClearCustomArt { key: key.clone(), hero: false })
+    assert cover_of(s, s.games[gi]) == ""
+
+    let id = s.saved.custom[0].id.clone()
+    update(mut s, .RemoveCustomGame { id })
+    assert s.saved.custom.is_empty() && find_game(s, key) is .None && !sources(s).contains(.Custom)
+}
+
+test "local playtime session tracks non-Steam games and playing_now" {
+    let s = State.new()
+    s.now = 1000
+    let riot = Game { key: "riot:val", source: .Riot, id: "val", name: "VALORANT", dir: "C:/Riot/VAL", launch: .Exe { path: "C:/Riot/RiotClientServices.exe", args: "" } }
+    s.local = [move riot]
+    rebuild(mut s)
+    update(mut s, .Play { key: "riot:val" })
+    assert s.session is .Some(_) && !s.playing_now(s.games[0])
+    s.now = 1010
+    session_tick(mut s, true)
+    assert s.playing_now(s.games[0])
+    s.now = 1135
+    session_tick(mut s, true)
+    assert s.games[0].minutes == 2
+    s.now = 1150
+    session_tick(mut s, false)
+    assert s.session is .None && !s.playing_now(s.games[0]) && s.games[0].minutes == 2
+}
+
+test "lightbox steps through screenshots and wraps around" {
+    let s = State.new()
+    update(mut s, .Zoom { list: ["C:/a.jpg", "C:/b.jpg", "C:/c.jpg"], ix: 0 })
+    assert s.zoom == "C:/a.jpg" && s.zoom_at == 0
+    update(mut s, .ZoomStep { next: true })
+    assert s.zoom == "C:/b.jpg" && s.zoom_at == 1
+    update(mut s, .ZoomStep { next: false })
+    assert s.zoom == "C:/a.jpg" && s.zoom_at == 0
+    update(mut s, .ZoomStep { next: false })
+    assert s.zoom == "C:/c.jpg" && s.zoom_at == 2
+    update(mut s, .Back)
+    assert s.zoom.is_empty() && s.zoom_list.is_empty()
+}
+
+test "extra filters, tray quick-launch list and random game picker work cleanly" {
+    let s = State.new()
+    s.now = 5000
+    let a = steam("1", "Alpha")
+    a.played_at = 300
+    let b = steam("2", "Beta")
+    b.played_at = 0
+    let c = steam("3", "Gamma")
+    c.installed = false
+    s.local = [move a, move b, move c]
+    rebuild(mut s)
+    s.downloads = [Download { id: "2", key: "steam:2", name: "Beta", installed: true, token: "9" }]
+
+    update(mut s, .UpdatesOnly)
+    assert visible(s).len() == 1 && s.games[visible(s)[0]].key == "steam:2"
+    update(mut s, .UpdatesOnly)
+    update(mut s, .UnplayedOnly)
+    assert visible(s).len() == 2
+    update(mut s, .UnplayedOnly)
+
+    let tray = tray_games(s)
+    assert tray.len() == 2 && s.games[tray[0]].key == "steam:1"
+
+    update(mut s, .RandomGame)
+    assert !s.open_game.is_empty() && s.note.starts_with("How about ")
+    let first = s.open_game.clone()
+    update(mut s, .RandomGame)
+    assert s.open_game != first
 }

@@ -82,10 +82,14 @@ pub fn night_version(dir: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_te
 /// Whether to mention Boys Night anywhere but at the field for its address.
 pub fn night_shown(s: State) -> bool { !s.saved.boys_night.is_empty() || s.local.any({ g => g.source == .BoysNight }) }
 
-/// The launchers to list, which leaves out Boys Night for everyone who doesn't have it.
+/// The launchers to list, which leaves out Boys Night and Custom until they have games.
 pub fn sources(s: State) -> Vec<Source> {
     let out: Vec<Source> = []
-    for source in SOURCES { if source != .BoysNight || night_shown(s) { out.push(source) } }
+    for source in SOURCES {
+        if source == .BoysNight && !night_shown(s) { continue }
+        if source == .Custom && s.saved.custom.is_empty() { continue }
+        out.push(source)
+    }
     out
 }
 
@@ -145,6 +149,7 @@ priv fn start_night(mut s: State, move note: str) {
     let .Some(i) = find_game(s, NIGHT_KEY) else { return }
     if !run(mut s, s.games[i].launch.clone()) { return }
     mark_played(mut s, i)
+    begin_session(mut s, s.games[i])
     say(mut s, move note)
 }
 

@@ -33,6 +33,7 @@ priv const I_PEOPLE: str = "\u{E716}"
 priv const I_DISK: str = "\u{EDA2}"
 priv const I_GEAR: str = "\u{E713}"
 priv const I_DOWN: str = "\u{E70D}"
+priv const I_LEFT: str = "\u{E76B}"
 priv const I_RIGHT: str = "\u{E76C}"
 priv const I_BACK: str = "\u{E72B}"
 priv const I_PLAY: str = "\u{F5B0}"
@@ -67,6 +68,11 @@ priv const I_NEWS: str = "\u{E8A1}"
 priv const I_GIFT: str = "\u{F133}"
 priv const I_TAG: str = "\u{E8EC}"
 priv const I_WRENCH: str = "\u{E90F}"
+priv const I_SHUFFLE: str = "\u{E8B1}"
+priv const I_COPY: str = "\u{E8C8}"
+priv const I_HIDE: str = "\u{ED1A}"
+priv const I_SHOW: str = "\u{E7B3}"
+priv const I_IMAGE: str = "\u{EB9F}"
 /// Drawn by hand, because the font has no compass.
 priv const I_COMPASS: str = "compass"
 
@@ -231,8 +237,9 @@ fn stand_in(s: State, mut v: ui.View<Msg>, key: str, g: Game, w: f32, h: f32, ra
 /// A game's wide art, or its cover, or its icon.
 fn wide_art(s: State, mut v: ui.View<Msg>, key: str, g: Game, w: f32, h: f32, radius: f32) {
     let wide = wide_of(s, g)
+    let cover = cover_of(s, g)
     if is_ready(s, wide) { art(mut v, key, s, wide, w, h, radius) }
-    else if wide.is_empty() && is_ready(s, g.cover) { art(mut v, key, s, g.cover, w, h, radius) }
+    else if wide.is_empty() && is_ready(s, cover) { art(mut v, key, s, cover, w, h, radius) }
     else { stand_in(s, mut v, key, g, w, h, radius) }
 }
 
@@ -407,9 +414,17 @@ fn hero(s: State, mut v: ui.View<Msg>, key: str, src: str, w: f32, h: f32, body:
     }
 }
 
-/// `42h 18m  •  Last played yesterday`
+/// `Playing now  •  42h 18m  •  Last played yesterday`
 fn played_line(s: State, mut v: ui.View<Msg>, g: Game, long: bool) {
     v.row("played", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        if s.playing_now(g) {
+            let dot = v.style(ui.Style { bg: .Some(tone(GREEN)), radius: 5.0 })
+            v.row("live", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: dot })
+                words(mut v, "t", "Playing now", 16.0, SEMI, GREEN)
+            }
+            words(mut v, "dot0", "•", 13.0, REGULAR, FAINT)
+        }
         if g.minutes > 0 {
             v.row("time", ui.Box { w: .Hug, gap: 9.0, align: .Center }) { mut v =>
                 sym(mut v, "i", I_CLOCK, 19.0, DIM)

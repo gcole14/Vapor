@@ -32,6 +32,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         if !s.zoom.is_empty() { zoomed(s, mut v, full, tall) }
         if s.palette { palette(s, mut v, full) }
         if find_game(s, s.asking) is .Some(i) { removal(s, mut v, s.games[i], full) }
+        if s.adding_game { add_game_modal(s, mut v, full) }
         if !s.note.is_empty() { toast(s, mut v) }
     }
 }
@@ -134,7 +135,7 @@ fn top_bar(s: State, mut v: ui.View<Msg>, full: f32) {
         }
         v.row("mid", ui.Box { h: .Fixed(BAR), justify: .Center, gap: nav_gap(full) }) { mut v =>
             for p in PAGES {
-                let badge = p == .News && news_waiting(s) || p == .Downloads && downloads_waiting(s)
+                let badge = p == .News && news_waiting(s) || p == .Downloads && downloads_waiting(s) || p == .Friends && friends_waiting(s)
                 nav_item(mut v, p.label(), page_icon(p), if full >= NAMED { p.label() } else { "" }, s.page == p, badge, 0.0, .Go { page: p })
             }
         }
@@ -149,21 +150,29 @@ fn disks(s: State, mut v: ui.View<Msg>) {
         nav_item(mut v, "icon", I_DISK, "", false, false, 44.0, .Menu { which: .Disks })
         if !over && s.menu != .Disks || s.disks.is_empty() { return }
         menu_panel(mut v, "open", w) { mut v =>
-            v.col("all", ui.Box { gap: 16.0, pad: ui.Insets.all(12.0) }) { mut v => for d in s.disks { disk_row(mut v, d, w - 38.0) } }
+            v.col("all", ui.Box { gap: 6.0, pad: ui.Insets.all(6.0) }) { mut v =>
+                for d in s.disks { disk_row(mut v, d, w - 26.0) }
+                v.row("tip", ui.Box { pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                    words(mut v, "t", "Click a drive to see its largest games", 12.0, REGULAR, FAINT)
+                }
+            }
         }
     }
 }
 
 fn disk_row(mut v: ui.View<Msg>, d: Disk, w: f32) {
     let left = "${size_text(d.free)} free"
+    let inner = w - 20.0
     let side = v.measure_text(left, ui.Font.sized(14.0, SEMI)) + 12.0
-    v.col(d.letter, ui.Box { w: .Fixed(w), gap: 7.0 }) { mut v =>
-        v.row("top", ui.Box { w: .Fixed(w), align: .Center }) { mut v =>
-            line(mut v, "name", if d.name.is_empty() { "Local Disk (${d.letter})" } else { "${d.name} (${d.letter})" }, w - side, 14.0, MEDIUM, TEXT)
+    let st = v.style(ui.Style { bg: .Some(fade(PICKED, 0.0)), hover_bg: .Some(tone(PICKED)), radius: 8.0, pad: ui.Insets.xy(10.0, 8.0) })
+    v.col(d.letter, ui.Box { w: .Fixed(w), gap: 7.0, style: st }) { mut v =>
+        v.on_click(.FilterDrive { letter: d.letter.clone() })
+        v.row("top", ui.Box { w: .Fixed(inner), align: .Center }) { mut v =>
+            line(mut v, "name", if d.name.is_empty() { "Local Disk (${d.letter})" } else { "${d.name} (${d.letter})" }, inner - side, 14.0, MEDIUM, TEXT)
             v.space()
             words(mut v, "free", left, 14.0, SEMI, if d.low() { 0xFFB454 } else { TEXT })
         }
-        meter(mut v, "used", w, 5.0, (d.total - std.num.min(d.free, d.total)).to_f32() / d.total.to_f32())
+        meter(mut v, "used", inner, 5.0, (d.total - std.num.min(d.free, d.total)).to_f32() / d.total.to_f32())
         words(mut v, "of", "${size_text(d.total)} in total", 12.0, REGULAR, FAINT)
     }
 }
@@ -320,19 +329,96 @@ fn hit_row(s: State, mut v: ui.View<Msg>, n: u64, g: Game, w: f32) {
 // ---------------------------------------------------------------------------------- over it all
 
 fn zoomed(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
-    let scrim = v.style(ui.Style { overlay: true, bg: .Some(fade(0x000000, 0.88)) })
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(fade(0x000000, 0.9)) })
     let src = full_src(s.zoom)
-    v.col("zoom", ui.Box { h: .Fill, align: .Center, justify: .Center, style: scrim }) { mut v =>
+    let many = s.zoom_list.len() > 1
+    let raw = if s.zoom_at < s.zoom_list.len() { s.zoom_list[s.zoom_at].clone() } else { s.zoom.clone() }
+    let local = !raw.is_empty() && !raw.starts_with("https://")
+    let bar_st = v.style(ui.Style {
+        bg: .Some(tone(0x16181D)), radius: 12.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets.xy(14.0, 8.0), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.55
+    })
+    v.stack("zoom", ui.Box { h: .Fill, style: scrim }) { mut v =>
         v.on_click(.Back)
         // The window's own keys don't reach past an overlay.
         v.key(.Escape, ui.Mods {}, .Back)
-        match s.art.lookup_str(src) {
-            .Some(.Ready { image, w: iw, h: ih, used: _ }) => {
-                let scale = std.num.min((full - 80.0) / iw, (tall - 80.0) / ih)
-                v.image("img", ui.Size { w: iw * scale, h: ih * scale }, image)
+        if many {
+            v.key(.Left, ui.Mods {}, .ZoomStep { next: false })
+            v.key(.Right, ui.Mods {}, .ZoomStep { next: true })
+        }
+        v.col("mid", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 84.0, top: 32.0, right: 84.0, bottom: 96.0 } }) { mut v =>
+            match s.art.lookup_str(src) {
+                .Some(.Ready { image, w: iw, h: ih, used: _ }) => {
+                    let scale = std.num.min((full - 180.0) / iw, (tall - 150.0) / ih)
+                    v.row("frame", ui.Box { w: .Hug }) { mut v =>
+                        v.on_click(.CloseMenu)
+                        v.image("img", ui.Size { w: iw * scale, h: ih * scale }, image)
+                    }
+                }
+                .Some(.Failed) => words(mut v, "bad", "This picture couldn't be opened.", 16.0, REGULAR, TEXT)
+                _ => words(mut v, "wait", "Loading…", 16.0, REGULAR, DIM)
             }
-            .Some(.Failed) => words(mut v, "bad", "This picture couldn't be opened.", 16.0, REGULAR, TEXT)
-            _ => words(mut v, "wait", "Loading…", 16.0, REGULAR, DIM)
+        }
+        if many {
+            v.row("arrows", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+                icon_btn(mut v, "prev", I_LEFT, "Previous screenshot", .Plain, 46.0, .ZoomStep { next: false })
+                v.space()
+                icon_btn(mut v, "next", I_RIGHT, "Next screenshot", .Plain, 46.0, .ZoomStep { next: true })
+            }
+        }
+        v.col("foot", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(24.0) }) { mut v =>
+            v.row("bar", ui.Box { w: .Hug, gap: 10.0, align: .Center, style: bar_st }) { mut v =>
+                v.on_click(.CloseMenu)
+                if many { words(mut v, "at", "${s.zoom_at + 1} of ${s.zoom_list.len()}", 14.0, MEDIUM, DIM) }
+                btn_h(mut v, "copy", I_COPY, "Copy image", .Plain, 36.0, .CopyImage { src: s.zoom.clone() })
+                if local { btn_h(mut v, "show", I_FOLDER, "Show in Explorer", .Plain, 36.0, .ShowFile { path: move raw }) }
+                icon_btn(mut v, "close", I_CLOSE, "Close", .Quiet, 36.0, .Back)
+            }
+        }
+    }
+}
+
+/// Modal dialog to add any standalone Windows .exe to the library.
+fn add_game_modal(s: State, mut v: ui.View<Msg>, full: f32) {
+    let w = std.num.min(full - 48.0, 560.0)
+    let inner = w - 54.0
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(fade(0x000000, 0.66)) })
+    let panel = v.style(ui.Style {
+        overlay: true, bg: .Some(tone(0x16181D)), radius: 16.0, border_w: 1.0, border: .Some(tone(RIM)), pad: ui.Insets.all(26.0), shadow_blur: 48.0, shadow_dy: 12.0, shadow_alpha: 0.6
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(tone(0x0E1013)), radius: 9.0, border_w: 1.0, border: .Some(tone(RIM)), color: .Some(tone(TEXT)), caret_ink: .Some(tone(CYAN)), font: ui.Font.sized(15.0, REGULAR), pad: ui.Insets.xy(12.0, 8.0)
+    })
+    v.col("add_game", ui.Box { h: .Fill, align: .Center, justify: .Center, style: scrim }) { mut v =>
+        v.on_click(.Back)
+        v.key(.Escape, ui.Mods {}, .Back)
+        v.col("panel", ui.Box { w: .Fixed(w), gap: 18.0, style: panel }) { mut v =>
+            v.on_click(.CloseMenu)
+            v.col("head", ui.Box { gap: 6.0 }) { mut v =>
+                words(mut v, "t", "Add a game", 22.0, BOLD, TEXT)
+                prose(mut v, "sub", "Add any Windows program (.exe) to launch from Vapor.", 14.0, DIM)
+            }
+            v.col("exe_row", ui.Box { gap: 8.0 }) { mut v =>
+                words(mut v, "l", "Program (.exe)", 14.0, MEDIUM, TEXT)
+                v.row("pick", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.field("exe", "C:/Games/MyGame/game.exe", s.custom_exe, ui.FieldSpec { w: .Fixed(inner - 122.0), h: .Fixed(38.0), style: field_st }) { move t => .CustomExe { text: move t } }
+                    v.on_key(.Enter, ui.Mods {}, .SaveCustomGame)
+                    btn(mut v, "browse", I_FOLDER, "Browse", .Plain, .PickCustomExe)
+                }
+            }
+            v.col("name_row", ui.Box { gap: 8.0 }) { mut v =>
+                words(mut v, "l", "Name", 14.0, MEDIUM, TEXT)
+                v.field("name", "Game name", s.custom_name, ui.FieldSpec { w: .Fixed(inner), h: .Fixed(38.0), style: field_st }) { move t => .CustomName { text: move t } }
+                v.on_key(.Enter, ui.Mods {}, .SaveCustomGame)
+            }
+            v.col("args_row", ui.Box { gap: 8.0 }) { mut v =>
+                words(mut v, "l", "Launch arguments (optional)", 14.0, MEDIUM, TEXT)
+                v.field("args", "--fullscreen", s.custom_args, ui.FieldSpec { w: .Fixed(inner), h: .Fixed(38.0), style: field_st }) { move t => .CustomArgs { text: move t } }
+                v.on_key(.Enter, ui.Mods {}, .SaveCustomGame)
+            }
+            v.row("do", ui.Box { gap: 10.0, justify: .End }) { mut v =>
+                btn_h(mut v, "no", "", "Cancel", .Plain, 40.0, .Back)
+                btn_h(mut v, "yes", I_PLUS, "Add game", .Primary, 40.0, .SaveCustomGame)
+            }
         }
     }
 }

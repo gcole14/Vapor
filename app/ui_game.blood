@@ -27,7 +27,7 @@ fn game_page(s: State, mut v: ui.View<Msg>, g: Game, full: f32) {
                 icon_btn(mut v, "love", if loved { I_HEARTED } else { I_HEART }, "Favourite", .Plain, 48.0, .Favourite { key: g.key.clone() })
                 v.col("more", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), gap: 6.0 }) { mut v =>
                     icon_btn(mut v, "b", I_MORE, "More", .Plain, 48.0, .Menu { which: .More })
-                    if s.menu == .More { menu_panel(mut v, "open", 220.0) { mut v => game_menu(mut v, g) } }
+                    if s.menu == .More { menu_panel(mut v, "open", 220.0) { mut v => game_menu(s, mut v, g) } }
                 }
             }
         }
@@ -54,13 +54,16 @@ fn spaced(text: str) -> str {
     out
 }
 
-fn game_menu(mut v: ui.View<Msg>, g: Game) {
+fn game_menu(s: State, mut v: ui.View<Msg>, g: Game) {
     let w: f32 = 220.0
     let id = g.app()
     if id != 0 { menu_row(mut v, "store", I_COMPASS, "Store page", "", false, w, .OpenOffer { id }) }
     if g.installed && !g.dir.is_empty() { menu_row(mut v, "files", I_FOLDER, "Show files", "", false, w, .Folder { key: g.key.clone() }) }
+    let hidden = s.is_hidden(g.key)
+    menu_row(mut v, "hide", if hidden { I_SHOW } else { I_HIDE }, if hidden { "Show in library" } else { "Hide from library" }, "", false, w, .ToggleHidden { key: g.key.clone() })
     menu_row(mut v, "manage", I_GEAR, "Manage", "", false, w, .OpenTab { tab: .Manage })
-    if g.remove != .Nothing { menu_row(mut v, "remove", I_TRASH, "Uninstall", "", false, w, .Remove { key: g.key.clone() }) }
+    if g.source == .Custom { menu_row(mut v, "drop", I_TRASH, "Remove from Vapor", "", false, w, .RemoveCustomGame { id: g.id.clone() }) }
+    else if g.remove != .Nothing { menu_row(mut v, "remove", I_TRASH, "Uninstall", "", false, w, .Remove { key: g.key.clone() }) }
 }
 
 /// Tabs with something behind them. Only Steam keeps achievements where Vapor can read them.
@@ -140,7 +143,7 @@ fn shot_grid(s: State, mut v: ui.View<Msg>, shots: Vec<str>, count: u64, cols: u
                     if at >= count { continue }
                     let st = v.style(ui.Style { hover_opacity: .Some(0.85) })
                     v.row_ix(c, ui.Box { w: .Fixed(cw), style: st }) { mut v =>
-                        v.on_click(.Zoom { src: shot_sized(shots[at], "1920x1080") })
+                        v.on_click(.Zoom { list: shots.clone(), ix: at })
                         art(mut v, "art", s, shot_src(shots[at]), cw, cw * 0.5625, 11.0)
                     }
                 }
@@ -263,8 +266,35 @@ fn manage_tab(s: State, mut v: ui.View<Msg>, g: Game, w: f32) {
         }
         if g.installed {
             rule(mut v, "l3")
-            if g.remove == .Nothing { setting_row(mut v, "remove", "Uninstall", "Vapor couldn't find this game's uninstaller. You can remove it in ${if g.source == .BoysNight { "Windows' list of apps" } else { Source.label(g.source) }}.", rw) { mut _v => {} } }
-            else { setting_row(mut v, "remove", "Uninstall", if g.bytes > 0 { "Frees about ${size_text(g.bytes)}. Vapor asks you to confirm first." } else { "Vapor asks you to confirm first." }, rw) { mut v => btn(mut v, "b", I_TRASH, "Uninstall", .Plain, .Remove { key: g.key.clone() }) } }
+            if g.source == .Custom {
+                setting_row(mut v, "remove", "Remove from Vapor", "Removes this game from your Vapor library. Its files stay on your PC.", rw) { mut v => btn(mut v, "b", I_TRASH, "Remove", .Plain, .RemoveCustomGame { id: g.id.clone() }) }
+            } else if g.remove == .Nothing {
+                setting_row(mut v, "remove", "Uninstall", "Vapor couldn't find this game's uninstaller. You can remove it in ${if g.source == .BoysNight { "Windows' list of apps" } else { Source.label(g.source) }}.", rw) { mut _v => {} }
+            } else {
+                setting_row(mut v, "remove", "Uninstall", if g.bytes > 0 { "Frees about ${size_text(g.bytes)}. Vapor asks you to confirm first." } else { "Vapor asks you to confirm first." }, rw) { mut v => btn(mut v, "b", I_TRASH, "Uninstall", .Plain, .Remove { key: g.key.clone() }) }
+            }
+        }
+        rule(mut v, "l_vis")
+        let hidden = s.is_hidden(g.key)
+        setting_row(mut v, "vis", "Visibility", if hidden { "Hidden from your library, Home and Quick Launch." } else { "Hide this game from your library, Home and Quick Launch." }, rw) { mut v =>
+            btn(mut v, "b", if hidden { I_SHOW } else { I_HIDE }, if hidden { "Show in library" } else { "Hide game" }, .Plain, .ToggleHidden { key: g.key.clone() })
+        }
+        rule(mut v, "l_art")
+        let custom = s.custom_art(g.key)
+        let has_cover = if custom is .Some(a) { !a.cover.is_empty() } else { false }
+        let has_hero = if custom is .Some(a) { !a.hero.is_empty() } else { false }
+        setting_row(mut v, "art_cover", "Custom cover", "Override the poster shown in Covers and Mosaic.", rw) { mut v =>
+            v.row("do", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                if has_cover { btn(mut v, "reset", "", "Reset", .Quiet, .ClearCustomArt { key: g.key.clone(), hero: false }) }
+                btn(mut v, "pick", I_IMAGE, "Choose image", .Plain, .PickArt { key: g.key.clone(), hero: false })
+            }
+        }
+        rule(mut v, "l_hero")
+        setting_row(mut v, "art_hero", "Custom backdrop", "Override the wide artwork shown on Home and this game's page.", rw) { mut v =>
+            v.row("do", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                if has_hero { btn(mut v, "reset", "", "Reset", .Quiet, .ClearCustomArt { key: g.key.clone(), hero: true }) }
+                btn(mut v, "pick", I_IMAGE, "Choose image", .Plain, .PickArt { key: g.key.clone(), hero: true })
+            }
         }
         rule(mut v, "l4")
         v.col("sets", ui.Box { gap: 12.0, pad: ui.Insets.xy(0.0, 20.0) }) { mut v =>

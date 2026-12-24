@@ -24,7 +24,7 @@ if ($Test) {
     Invoke-Blood test
     # The C code has tests of its own.
     New-Item -ItemType Directory -Force dist\test | Out-Null
-    $libs = 'winhttp', 'bcrypt', 'ws2_32', 'crypt32', 'shell32', 'advapi32', 'user32', 'gdi32', 'dwmapi', 'uxtheme', 'ole32', 'version' | ForEach-Object { "-l$_" }
+    $libs = 'winhttp', 'bcrypt', 'ws2_32', 'crypt32', 'shell32', 'advapi32', 'user32', 'gdi32', 'dwmapi', 'uxtheme', 'ole32', 'version', 'comdlg32' | ForEach-Object { "-l$_" }
     & clang -std=c23 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -Wall -Wextra host\host_test.c host\vapor_host.c -o dist\test\host_test.exe @libs
     if ($LASTEXITCODE) { throw 'The C tests could not be built' }
     & .\dist\test\host_test.exe

@@ -79,8 +79,9 @@ priv fn want_wide(mut out: Vec<Want>, s: State, g: Game) {
     let wide = wide_of(s, g)
     want(mut out, wide, .Wide)
     if wide.is_empty() {
-        want(mut out, g.cover, .Cover)
-        if g.cover.is_empty() { want(mut out, icon_src(g.icon), .Small) }
+        let cover = cover_of(s, g)
+        want(mut out, cover, .Cover)
+        if cover.is_empty() { want(mut out, icon_src(g.icon), .Small) }
     }
 }
 
@@ -97,7 +98,14 @@ pub fn wanted(s: State) -> Vec<Want> {
     let out: Vec<Want> = []
     want(mut out, LOGO, .Small)
     want(mut out, s.face(), .Small)
-    if !s.zoom.is_empty() { want(mut out, full_src(s.zoom), .Full) }
+    if !s.zoom.is_empty() {
+        want(mut out, full_src(s.zoom), .Full)
+        let n = s.zoom_list.len()
+        if n > 1 {
+            want(mut out, full_src(shot_sized(s.zoom_list[(s.zoom_at + 1) % n], "1920x1080")), .Full)
+            want(mut out, full_src(shot_sized(s.zoom_list[(s.zoom_at + n - 1) % n], "1920x1080")), .Full)
+        }
+    }
     if find_game(s, s.asking) is .Some(i) { want_wide(mut out, s, s.games[i]) }
     if s.palette {
         for ix in palette_hits(s) { want_wide(mut out, s, s.games[ix]) }
@@ -117,7 +125,7 @@ pub fn wanted(s: State) -> Vec<Want> {
             }
         }
         .Library => {
-            if s.saved.mosaic {
+            if s.saved.mosaic && s.drive.is_empty() && !s.show_hidden {
                 for ix in mosaic_games(s) { want_cover(mut out, s, s.games[ix]) }
                 return out
             }

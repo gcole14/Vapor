@@ -116,11 +116,20 @@ fn jump_card(s: State, mut v: ui.View<Msg>, n: u64, g: Game, w: f32) {
     }
 }
 
-/// The tick that says a game is ready to play, an update badge, or how far its download is.
+/// The tick that says a game is ready to play, a Playing badge, an update badge, or how far its download is.
 fn badge(s: State, mut v: ui.View<Msg>, g: Game, w: f32, h: f32) {
     let down = s.download_of(g.key)
     let shade = v.style(ui.Style { bg: .Some(fade(0x000000, 0.45)), radius: 14.0 })
     v.col("badge", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, justify: .End, pad: ui.Insets.all(12.0) }) { mut v =>
+        if s.playing_now(g) {
+            let pill = v.style(ui.Style { bg: .Some(fade(0x0D0F12, 0.92)), radius: 12.0, border_w: 1.0, border: .Some(tone(GREEN)), pad: ui.Insets.xy(10.0, 4.0) })
+            let dot = v.style(ui.Style { bg: .Some(tone(GREEN)), radius: 4.0 })
+            v.row("live", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: pill }) { mut v =>
+                v.rect("d", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+                words(mut v, "t", "Playing", 12.0, SEMI, GREEN)
+            }
+            return
+        }
         if down is .Some(d) {
             if d.running || d.done > 0 {
                 v.row("bar", ui.Box { w: .Fixed(w - 24.0), gap: 10.0, align: .Center }) { mut v =>

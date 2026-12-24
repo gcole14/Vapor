@@ -137,7 +137,26 @@ pub enum Msg {
     More
     OpenGame { key: str }
     OpenTab { tab: Tab }
-    Zoom { src: str }
+    Zoom { list: Vec<str>, ix: u64 }
+    ZoomStep { next: bool }
+    CopyImage { src: str }
+    ShowFile { path: str }
+    FilterDrive { letter: str }
+    ClearDrive
+    ToggleHidden { key: str }
+    ShowHidden
+    UpdatesOnly
+    UnplayedOnly
+    RandomGame
+    OpenAddGame
+    CustomName { text: str }
+    CustomExe { text: str }
+    CustomArgs { text: str }
+    PickCustomExe
+    SaveCustomGame
+    RemoveCustomGame { id: str }
+    PickArt { key: str, hero: bool }
+    ClearCustomArt { key: str, hero: bool }
     Play { key: str }
     Favourite { key: str }
     CollectionDraft { text: str }
@@ -216,7 +235,11 @@ pub enum Act {
     Run { path: str, args: str }
     StartApp { id: str }
     Folder { dir: str }
+    ShowFile { path: str }
     Copy { text: str }
+    CopyImage { src: str }
+    PickCustomExe
+    PickArt { key: str, hero: bool }
     Fetch { id: u64, url: str, body: str }
     Listen
     StopListening
@@ -285,13 +308,43 @@ pub enum Auth {
     Checking
 }
 
-/// When Vapor last started a game whose launcher doesn't say.
+/// When Vapor last started a game whose launcher doesn't say, and how long it ran.
 @derive(std.Json)
 pub struct Started {
     pub key: str
     pub at: u64
     /// How many times.
     pub count: u64 = 1
+    /// Locally tracked playtime, in minutes.
+    pub minutes: u64 = 0
+}
+
+@derive(std.Json)
+pub struct CustomGame {
+    pub id: str
+    pub name: str
+    pub exe: str
+    pub args: str = ""
+}
+
+@derive(std.Json)
+pub struct CustomArt {
+    pub key: str
+    pub cover: str = ""
+    pub hero: str = ""
+}
+
+/// An active play session for a non-Steam game launched from Vapor.
+pub struct Session {
+    pub key: str
+    pub started_at: u64
+    pub seen_at: u64
+    /// True once the game process itself has been observed running.
+    pub confirmed: bool = false
+    /// Process id from a direct .exe launch, or 0 for launcher-started games.
+    pub pid: u32 = 0
+    /// Minutes already banked into `saved.started` during this session.
+    pub banked: u64 = 0
 }
 
 @derive(std.Json)
@@ -307,11 +360,16 @@ pub struct Saved {
     pub name: str = ""
     pub started: Vec<Started> = []
     pub favourites: Vec<str> = []
+    pub hidden: Vec<str> = []
     pub collections: Vec<Collection> = []
+    pub custom: Vec<CustomGame> = []
+    pub art_overrides: Vec<CustomArt> = []
     /// Store games kept for later, by app id.
     pub kept: Vec<u64> = []
     /// The label of the page to open first.
     pub start: str = "Home"
+    /// The label of the last chosen library sort.
+    pub sort: str = "Recent"
     pub tray: bool = false
     pub installed_only: bool = false
     pub listed: bool = false
@@ -319,6 +377,12 @@ pub struct Saved {
     pub mosaic: bool = false
     /// Cover size: 0 small, 1 medium, 2 large.
     pub covers: u64 = 1
+    /// Last saved window placement (pixels, 0 when unset).
+    pub win_x: i32 = 0
+    pub win_y: i32 = 0
+    pub win_w: i32 = 0
+    pub win_h: i32 = 0
+    pub win_max: bool = false
     pub notice_friends: bool = true
     pub notice_downloads: bool = true
     /// Topics to follow as well as the library's games, and ones to leave out.
@@ -366,6 +430,10 @@ pub struct State {
     pub games: Vec<Game> = []
     pub filter: Option<Source> = .None
     pub collection: str = ""
+    pub drive: str = ""
+    pub updates_only: bool = false
+    pub unplayed_only: bool = false
+    pub show_hidden: bool = false
     pub sort: Sort = .Recent
     pub find: str = ""
     pub shown: u64 = PAGE_SIZE
@@ -374,7 +442,17 @@ pub struct State {
     pub detail: Detail = Detail {}
     /// The picture shown over everything, or "".
     pub zoom: str = ""
+    pub zoom_list: Vec<str> = []
+    pub zoom_at: u64 = 0
     pub collection_draft: str = ""
+    pub adding_game: bool = false
+    pub custom_name: str = ""
+    pub custom_exe: str = ""
+    pub custom_args: str = ""
+    pub pick_seed: u64 = 0
+    pub last_random: str = ""
+    pub session: Option<Session> = .None
+    pub session_at: u64 = 0
     /// The game that Vapor is asking about uninstalling, or "".
     pub asking: str = ""
     pub leaving: Vec<Leaving> = []
@@ -544,9 +622,41 @@ pub fn fetch(mut s: State, move job: Job, move url: str, move body: str) {
 
 // ----------------------------------------------------------------------------------- library
 
-/// Merges what is on disk with what the account owns.
+/// Parent folder of an executable path using forward slashes.
+priv fn parent_dir(path: str) -> str {
+    let norm = path.replace("\\", "/")
+    let cut: u64 = 0
+    let bytes = std.bytes.of_str(norm)
+    for i in 0..bytes.len() { if bytes[i] == 47 { cut = i } }
+    if cut == 0 { "" } else { norm[..cut].clone() }
+}
+
+/// Filename without directory or `.exe` suffix, for pre-filling a custom game's name.
+pub fn exe_stem(path: str) -> str {
+    let norm = path.replace("\\", "/")
+    let start: u64 = 0
+    let bytes = std.bytes.of_str(norm)
+    for i in 0..bytes.len() { if bytes[i] == 47 { start = i + 1 } }
+    let base = norm[start..].clone()
+    if std.text.lower(base).ends_with(".exe") && base.len() > 4 { base[..base.len() - 4].clone() } else { base }
+}
+
+/// Merges what is on disk with what the account owns and any custom games.
 pub fn rebuild(mut s: State) {
     let games: Vec<Game> = s.local.clone()
+    for c in s.saved.custom {
+        let exe = c.exe.replace("\\", "/")
+        games.push(Game {
+            key: "custom:${c.id}"
+            source: .Custom
+            id: c.id.clone()
+            name: c.name.clone()
+            installed: true
+            dir: parent_dir(exe)
+            launch: .Exe { path: exe.clone(), args: c.args.clone() }
+            icon: move exe
+        })
+    }
     let at = std.Map.new<str, u64>()
     for i in 0..games.len() { at.insert(games[i].key.clone(), i) }
     for g in s.owned {
@@ -558,7 +668,10 @@ pub fn rebuild(mut s: State) {
         }
     }
     for p in s.saved.started {
-        if at.lookup_str(p.key) is .Some(i) { games[i].played_at = std.num.max(games[i].played_at, p.at) }
+        if at.lookup_str(p.key) is .Some(i) {
+            games[i].played_at = std.num.max(games[i].played_at, p.at)
+            games[i].minutes = std.num.max(games[i].minutes, p.minutes)
+        }
     }
     games.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) }
     s.games = move games
@@ -578,26 +691,46 @@ pub fn State.shop(s: State, g: Game) -> u64 { if g.source == .Steam { g.app() } 
 
 pub fn State.item(s: State, id: u64) -> Option<Item> { if id == 0 { .None } else { s.items.get_cloned(id) } }
 
-/// Artwork from disk when the launcher has it, or else from the store.
+pub fn State.custom_art(s: State, key: str) -> Option<CustomArt> {
+    for a in s.saved.art_overrides { if a.key == key { return .Some(a.clone()) } }
+    .None
+}
+
+/// Artwork from custom override, then from disk when the launcher has it, or else from the store.
 pub fn cover_of(s: State, g: Game) -> str {
+    if s.custom_art(g.key) is .Some(a) { if !a.cover.is_empty() { return a.cover.clone() } }
     if !g.cover.is_empty() { return g.cover.clone() }
     if s.item(s.shop(g)) is .Some(i) { i.cover.clone() } else { "" }
 }
 
 pub fn hero_of(s: State, g: Game) -> str {
+    if s.custom_art(g.key) is .Some(a) { if !a.hero.is_empty() { return a.hero.clone() } }
     if !g.hero.is_empty() { return g.hero.clone() }
     if s.item(s.shop(g)) is .Some(i) { i.hero.clone() } else { "" }
 }
 
 pub fn wide_of(s: State, g: Game) -> str {
+    if s.custom_art(g.key) is .Some(a) { if !a.hero.is_empty() { return a.hero.clone() } }
     if !g.wide.is_empty() { return g.wide.clone() }
     let .Some(i) = s.item(s.shop(g)) else { return "" }
     if i.wide.is_empty() { i.header.clone() } else { i.wide.clone() }
 }
 
+pub fn State.is_hidden(s: State, key: str) -> bool { s.saved.hidden.any({ k => k == key }) }
+
+pub fn State.playing_now(s: State, g: Game) -> bool {
+    if s.session is .Some(sess) { if sess.confirmed && sess.key == g.key { return true } }
+    if g.source == .Steam {
+        if s.me is .Some(me) { return me.playing() && me.app == g.id }
+    }
+    false
+}
+
+pub fn friends_waiting(s: State) -> bool { s.page != .Friends && !s.unread.is_empty() }
+
 pub fn count_from(s: State, source: Option<Source>) -> u64 {
     let n: u64 = 0
-    for g in s.games { if from_source(g, source) { n += 1 } }
+    for g in s.games { if !s.is_hidden(g.key) && from_source(g, source) { n += 1 } }
     n
 }
 
@@ -616,14 +749,27 @@ pub fn State.in_collection(s: State, name: str, key: str) -> bool {
     false
 }
 
+priv fn on_drive(g: Game, letter: str) -> bool {
+    if letter.is_empty() { return true }
+    g.installed && std.text.lower(g.dir).starts_with(std.text.lower(letter))
+}
+
 /// Positions in `games` that pass the current filters, in the chosen order.
 pub fn visible(s: State) -> Vec<u64> {
     let want = std.text.lower(s.find.trim())
     let out: Vec<u64> = []
     for i in 0..s.games.len() {
         let g = s.games[i]
+        let hidden = s.is_hidden(g.key)
+        if s.show_hidden != hidden { continue }
         if !from_source(g, s.filter) || (s.saved.installed_only && !g.installed) { continue }
+        if !on_drive(g, s.drive) { continue }
         if !s.collection.is_empty() && !s.in_collection(s.collection, g.key) { continue }
+        if s.updates_only {
+            let needs = if s.download_of(g.key) is .Some(d) { d.needs_update() } else { false }
+            if !needs { continue }
+        }
+        if s.unplayed_only && (g.played_at > 0 || g.minutes > 0) { continue }
         if want.is_empty() || std.text.lower(g.name).contains(want) { out.push(i) }
     }
     // `games` is already in order of name.
@@ -646,7 +792,7 @@ pub fn recent_games_here(s: State, most: u64) -> Vec<u64> {
     let out: Vec<u64> = []
     for i in 0..s.games.len() {
         let g = s.games[i]
-        if (g.played_at > 0 || g.installed) && s.playable(g) { out.push(i) }
+        if !s.is_hidden(g.key) && (g.played_at > 0 || g.installed) && s.playable(g) { out.push(i) }
     }
     out.sort_by { a, b =>
         let x = s.games[a]
@@ -655,6 +801,27 @@ pub fn recent_games_here(s: State, most: u64) -> Vec<u64> {
         else if x.played_at != y.played_at { y.played_at.cmp(x.played_at) } else { a.cmp(b) }
     }
     out.truncate(most)
+    out
+}
+
+/// Up to 5 installed games for the system tray quick-launch menu: recent first, then favourites.
+pub fn tray_games(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in recent_games_here(s, s.games.len()) {
+        if out.len() >= 5 { break }
+        let g = s.games[i]
+        if g.installed && g.played_at > 0 { out.push(i) }
+    }
+    for i in 0..s.games.len() {
+        if out.len() >= 5 { break }
+        let g = s.games[i]
+        if g.installed && !s.is_hidden(g.key) && s.is_favourite(g.key) && !out.contains(i) { out.push(i) }
+    }
+    for i in 0..s.games.len() {
+        if out.len() >= 5 { break }
+        let g = s.games[i]
+        if g.installed && !s.is_hidden(g.key) && s.playable(g) && !out.contains(i) { out.push(i) }
+    }
     out
 }
 
@@ -673,6 +840,7 @@ pub fn palette_hits(s: State) -> Vec<u64> {
     let out: Vec<u64> = []
     let rest: Vec<u64> = []
     for i in 0..s.games.len() {
+        if s.is_hidden(s.games[i].key) { continue }
         let name = std.text.lower(s.games[i].name)
         if name.starts_with(want) { out.push(i) } else if name.contains(want) { rest.push(i) }
     }
@@ -708,6 +876,7 @@ priv fn remove_now(mut s: State) {
         .Epic => "Opening your Epic Games library"
         .Ea => "Opening EA's uninstaller for $name"
         .BoysNight => "Opening the uninstaller for $name"
+        .Custom => "Removed $name from Vapor"
         .Riot => "Opening the Riot Client to uninstall $name"
         .Steam | .Blizzard => if by_hand { "Opening Battle.net" } else { "Opening ${Source.label(from)} to uninstall $name" }
     })
@@ -728,15 +897,83 @@ pub fn see_gone(mut s: State) {
     }
 }
 
-/// Remembers that a game was started now.
+/// Remembers that a game was started now, keeping any locally tracked minutes.
 priv fn mark_played(mut s: State, i: u64) {
     let key = s.games[i].key.clone()
     s.games[i].played_at = s.now
     let count: u64 = 1
-    for p in s.saved.started { if p.key == key { count = p.count + 1 } }
+    let mins: u64 = 0
+    for p in s.saved.started {
+        if p.key == key {
+            count = p.count + 1
+            mins = p.minutes
+        }
+    }
     s.saved.started.retain { p => p.key != key }
-    s.saved.started.push(Started { key: move key, at: s.now, count })
+    s.saved.started.push(Started { key: move key, at: s.now, count, minutes: mins })
     s.acts.push(.Save)
+}
+
+/// Adds `add` locally tracked minutes to `key` and updates its game entry.
+priv fn add_minutes(mut s: State, key: str, add: u64) {
+    if add == 0 { return }
+    let found = false
+    for i in 0..s.saved.started.len() {
+        if s.saved.started[i].key == key {
+            s.saved.started[i].minutes += add
+            s.saved.started[i].at = s.now
+            found = true
+            if find_game(s, key) is .Some(gi) {
+                s.games[gi].minutes = std.num.max(s.games[gi].minutes, s.saved.started[i].minutes)
+                s.games[gi].played_at = std.num.max(s.games[gi].played_at, s.now)
+            }
+        }
+    }
+    if !found {
+        s.saved.started.push(Started { key: key.clone(), at: s.now, count: 1, minutes: add })
+        if find_game(s, key) is .Some(gi) { s.games[gi].minutes = std.num.max(s.games[gi].minutes, add) }
+    }
+    s.acts.push(.Save)
+}
+
+/// Starts watching a non-Steam game so its playtime is counted locally.
+pub fn begin_session(mut s: State, g: Game) {
+    if g.source == .Steam { return }
+    s.session = .Some(Session { key: g.key.clone(), started_at: s.now, seen_at: s.now })
+    s.session_at = s.now + 5
+}
+
+priv const SESSION_GRACE: u64 = 90
+priv const SESSION_GONE: u64 = 12
+
+/// Advances the active non-Steam play session given whether its process is currently running.
+pub fn session_tick(mut s: State, alive: bool) {
+    let .Some(sess) = s.session.clone() else { return }
+    if alive {
+        if !sess.confirmed {
+            sess.confirmed = true
+            sess.started_at = s.now
+        }
+        sess.seen_at = s.now
+        let total = if s.now > sess.started_at { (s.now - sess.started_at) / 60 } else { 0 }
+        if total > sess.banked {
+            add_minutes(mut s, sess.key.clone(), total - sess.banked)
+            sess.banked = total
+        }
+        s.session = .Some(move sess)
+        return
+    }
+    if !sess.confirmed {
+        if s.now >= sess.started_at + SESSION_GRACE { s.session = .None }
+        return
+    }
+    if s.now >= sess.seen_at + SESSION_GONE {
+        // Bank any remaining time (counting at least 1 minute once a session ran >= 30s).
+        let elapsed = if sess.seen_at > sess.started_at { sess.seen_at - sess.started_at } else { 0 }
+        let total = (elapsed + 30) / 60
+        if total > sess.banked { add_minutes(mut s, sess.key.clone(), total - sess.banked) }
+        s.session = .None
+    }
 }
 
 priv fn play(mut s: State, key: str) {
@@ -753,12 +990,120 @@ priv fn play(mut s: State, key: str) {
     }
     if installed {
         mark_played(mut s, i)
+        begin_session(mut s, s.games[i])
         // These launchers have no way to be told to start the game itself.
         say(mut s, if key == "minecraft:java" { "Opening the Minecraft Launcher. Press Play there." }
             else if s.games[i].source == .Rsi { "Opening the RSI Launcher. Press Launch Game there." } else { "Starting $name" })
     } else {
         say(mut s, "Opening the installer for $name")
     }
+}
+
+/// Sets or clears custom cover or backdrop artwork for `key`.
+pub fn set_custom_art(mut s: State, key: str, hero: bool, path: str) {
+    let norm = path.replace("\\", "/")
+    let old = ""
+    let found = false
+    for i in 0..s.saved.art_overrides.len() {
+        if s.saved.art_overrides[i].key != key { continue }
+        found = true
+        if hero {
+            old = s.saved.art_overrides[i].hero.clone()
+            s.saved.art_overrides[i].hero = norm.clone()
+        } else {
+            old = s.saved.art_overrides[i].cover.clone()
+            s.saved.art_overrides[i].cover = norm.clone()
+        }
+    }
+    if !found && !norm.is_empty() {
+        s.saved.art_overrides.push(if hero { CustomArt { key: key.clone(), hero: norm.clone() } } else { CustomArt { key: key.clone(), cover: norm.clone() } })
+    }
+    s.saved.art_overrides.retain { a => !a.cover.is_empty() || !a.hero.is_empty() }
+    if !old.is_empty() { let _ = s.art.remove(old) }
+    if !norm.is_empty() { let _ = s.art.remove(norm) }
+    s.acts.push(.Save)
+    say(mut s, if norm.is_empty() { if hero { "Backdrop reset" } else { "Cover reset" } } else { if hero { "Backdrop updated" } else { "Cover updated" } })
+}
+
+/// Sets the picked .exe path in the Add Game dialog and suggests a name if none was typed.
+pub fn set_custom_exe(mut s: State, path: str) {
+    let norm = path.replace("\\", "/")
+    s.custom_exe = norm.clone()
+    if s.custom_name.trim().is_empty() { s.custom_name = exe_stem(norm) }
+}
+
+priv fn save_custom_game(mut s: State) {
+    let exe = s.custom_exe.trim().replace("\\", "/")
+    let name = s.custom_name.trim()
+    let args = s.custom_args.trim()
+    if exe.len() < 8 || exe[1..2] != ":" || !std.text.lower(exe).ends_with(".exe") {
+        say(mut s, "Choose a Windows program (.exe) on this PC.")
+        return
+    }
+    if name.is_empty() { name = exe_stem(exe) }
+    if name.is_empty() {
+        say(mut s, "Enter a name for the game.")
+        return
+    }
+    if name.len() > 80 {
+        say(mut s, "That name is too long.")
+        return
+    }
+    let id = "${s.now}"
+    let n: u64 = 1
+    while s.saved.custom.any({ c => c.id == id }) {
+        id = "${s.now}-$n"
+        n += 1
+    }
+    let key = "custom:$id"
+    s.saved.custom.push(CustomGame { id: move id, name: name.clone(), exe: move exe, args: move args })
+    s.adding_game = false
+    s.custom_name = ""
+    s.custom_exe = ""
+    s.custom_args = ""
+    rebuild(mut s)
+    s.acts.push(.Save)
+    open_game(mut s, key)
+    say(mut s, "Added $name to your library")
+}
+
+priv fn remove_custom_game(mut s: State, id: str) {
+    let key = "custom:$id"
+    let name = ""
+    for c in s.saved.custom { if c.id == id { name = c.name.clone() } }
+    s.saved.custom.retain { c => c.id != id }
+    s.saved.favourites.retain { k => k != key }
+    s.saved.hidden.retain { k => k != key }
+    s.saved.started.retain { p => p.key != key }
+    s.saved.art_overrides.retain { a => a.key != key }
+    for c in mut s.saved.collections {
+        let keys = c.keys.clone()
+        keys.retain { k => k != key }
+        c.keys = move keys
+    }
+    if s.saved.custom.is_empty() && s.filter == .Some(.Custom) { s.filter = .None }
+    if s.open_game == key { s.open_game = "" }
+    rebuild(mut s)
+    s.acts.push(.Save)
+    if !name.is_empty() { say(mut s, "Removed $name from Vapor") }
+}
+
+priv fn random_game(mut s: State) {
+    let list = visible(s)
+    let pool: Vec<u64> = []
+    for i in list { if s.games[i].installed { pool.push(i) } }
+    if pool.is_empty() { pool = list }
+    if pool.is_empty() {
+        say(mut s, "No games match your current filters.")
+        return
+    }
+    s.pick_seed = s.pick_seed.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64) ^ s.now.wrapping_mul(2654435761u64)
+    let ix = s.pick_seed % pool.len()
+    if pool.len() > 1 && s.games[pool[ix]].key == s.last_random { ix = (ix + 1) % pool.len() }
+    let g = s.games[pool[ix]]
+    s.last_random = g.key.clone()
+    open_game(mut s, g.key.clone())
+    say(mut s, "How about ${g.name}?")
 }
 
 /// Turns `item` on or off in a list.
@@ -1032,7 +1377,7 @@ priv fn ask_items(mut s: State) {
         want.push(s.shop(g))
         // Riot, Minecraft and Star Citizen aren't in the Steam store, and Vapor has their artwork.
         // Boys Night is nobody else's business.
-        if g.source == .Steam || g.source == .Riot || g.source == .BoysNight || !g.cover.is_empty() || s.twins.contains(g.key) { continue }
+        if g.source == .Steam || g.source == .Riot || g.source == .BoysNight || g.source == .Custom || !g.cover.is_empty() || s.twins.contains(g.key) { continue }
         s.twins.insert(g.key.clone(), 0)
         let url = search_url(s.country, g.name)
         fetch(mut s, .Twin { key: g.key.clone(), name: g.name.clone() }, move url, "")
@@ -1179,9 +1524,14 @@ priv fn close_palette(mut s: State) {
 /// Escape and the back buttons: closes the topmost thing.
 priv fn back(mut s: State, had_menu: bool) {
     if had_menu { return }
-    if !s.asking.is_empty() { s.asking = "" }
+    if s.adding_game { s.adding_game = false }
+    else if !s.asking.is_empty() { s.asking = "" }
     else if s.palette { close_palette(mut s) }
-    else if !s.zoom.is_empty() { s.zoom = "" }
+    else if !s.zoom.is_empty() {
+        s.zoom = ""
+        s.zoom_list = []
+        s.zoom_at = 0
+    }
     else if !s.open_game.is_empty() { s.open_game = "" }
     else if s.offer != 0 { s.offer = 0 }
     else if s.open_shelf is .Some(_) { s.open_shelf = .None }
@@ -1203,7 +1553,10 @@ pub fn update(mut s: State, move msg: Msg) {
             let open = !s.palette
             close_palette(mut s)
             s.zoom = ""
+            s.zoom_list = []
+            s.zoom_at = 0
             s.asking = ""
+            s.adding_game = false
             s.palette = open
             s.palette_focus = open
         }
@@ -1239,7 +1592,11 @@ pub fn update(mut s: State, move msg: Msg) {
             s.collection = move name
             s.shown = PAGE_SIZE
         }
-        .SortBy { by } => s.sort = by
+        .SortBy { by } => {
+            s.sort = by
+            s.saved.sort = by.label()
+            s.acts.push(.Save)
+        }
         .Listed { on } => {
             s.saved.listed = on
             s.saved.mosaic = false
@@ -1247,6 +1604,8 @@ pub fn update(mut s: State, move msg: Msg) {
         }
         .Mosaic => {
             s.saved.mosaic = true
+            s.drive = ""
+            s.show_hidden = false
             s.acts.push(.Save)
         }
         .Find { text } => {
@@ -1261,7 +1620,77 @@ pub fn update(mut s: State, move msg: Msg) {
         .More => s.shown = std.num.min(s.shown + PAGE_SIZE, MAX_SHOWN)
         .OpenGame { key } => open_game(mut s, key)
         .OpenTab { tab } => s.tab = tab
-        .Zoom { src } => s.zoom = move src
+        .Zoom { list, ix } => {
+            if ix < list.len() {
+                s.zoom = shot_sized(list[ix], "1920x1080")
+                s.zoom_list = move list
+                s.zoom_at = ix
+            }
+        }
+        .ZoomStep { next } => {
+            let n = s.zoom_list.len()
+            if n > 1 {
+                s.zoom_at = if next { (s.zoom_at + 1) % n } else { (s.zoom_at + n - 1) % n }
+                s.zoom = shot_sized(s.zoom_list[s.zoom_at], "1920x1080")
+            }
+        }
+        .CopyImage { src } => s.acts.push(.CopyImage { src: move src })
+        .ShowFile { path } => s.acts.push(.ShowFile { path: move path })
+        .FilterDrive { letter } => {
+            go(mut s, .Library)
+            s.drive = move letter
+            s.filter = .None
+            s.collection = ""
+            s.find = ""
+            s.show_hidden = false
+            s.updates_only = false
+            s.unplayed_only = false
+            s.sort = .Size
+            s.saved.sort = Sort.Size.label()
+            s.shown = PAGE_SIZE
+            s.acts.push(.Save)
+        }
+        .ClearDrive => {
+            s.drive = ""
+            s.shown = PAGE_SIZE
+        }
+        .ToggleHidden { key } => {
+            let was = s.is_hidden(key)
+            flip(mut s.saved.hidden, key.clone())
+            if s.saved.hidden.is_empty() { s.show_hidden = false }
+            s.acts.push(.Save)
+            if find_game(s, key) is .Some(i) {
+                let name = s.games[i].name.clone()
+                say(mut s, if was { "$name is back in your library" } else { "Hid $name. Find it under Filter › Hidden games." })
+            }
+        }
+        .ShowHidden => {
+            s.show_hidden = !s.show_hidden
+            s.shown = PAGE_SIZE
+        }
+        .UpdatesOnly => {
+            s.updates_only = !s.updates_only
+            s.shown = PAGE_SIZE
+        }
+        .UnplayedOnly => {
+            s.unplayed_only = !s.unplayed_only
+            s.shown = PAGE_SIZE
+        }
+        .RandomGame => random_game(mut s)
+        .OpenAddGame => {
+            s.adding_game = true
+            s.custom_name = ""
+            s.custom_exe = ""
+            s.custom_args = ""
+        }
+        .CustomName { text } => s.custom_name = move text
+        .CustomExe { text } => s.custom_exe = move text
+        .CustomArgs { text } => s.custom_args = move text
+        .PickCustomExe => s.acts.push(.PickCustomExe)
+        .SaveCustomGame => save_custom_game(mut s)
+        .RemoveCustomGame { id } => remove_custom_game(mut s, id)
+        .PickArt { key, hero } => s.acts.push(.PickArt { key: move key, hero })
+        .ClearCustomArt { key, hero } => set_custom_art(mut s, key, hero, "")
         .Play { key } => play(mut s, key)
         .Favourite { key } => {
             flip(mut s.saved.favourites, key)
@@ -1490,8 +1919,9 @@ pub fn chat_title(mut s: State, title: str) {
     s.unread = std.mem.take(mut s.unread_next)
 }
 
-/// Goes to the page chosen in Settings.
+/// Goes to the page and library sort chosen in Settings.
 pub fn start(mut s: State) {
+    for by in SORTS { if by.label() == s.saved.sort { s.sort = by } }
     let page: Page = .Home
     for p in PAGES { if p.label() == s.saved.start { page = p } }
     go(mut s, page)

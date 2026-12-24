@@ -34,6 +34,8 @@ pub fn main() -> u8 {
         let turn: u64 = 0
         let dressed = false
         let titles: u32 = 0
+        let tray_keys: Vec<str> = []
+        let win_at: u64 = 0
         while r.next(mut s,
             { s, mut sh =>
                 sh.window_with(ui.app.MAIN, "Vapor", ui.app.WindowSpec {
@@ -57,19 +59,36 @@ pub fn main() -> u8 {
                 }
                 if s.quit { cmds.quit() }
             }) {
-            if !dressed { dressed = HostSys.dress_window(BASE) == 1 }
+            if !dressed {
+                dressed = HostSys.dress_window(BASE) == 1
+                if dressed && s.saved.win_w >= 760 && s.saved.win_h >= 560 {
+                    let _ = HostSys.window_set(s.saved.win_x, s.saved.win_y, s.saved.win_w, s.saved.win_h, if s.saved.win_max { 1 } else { 0 })
+                }
+            }
             turn += 1
             on_time(mut s, unix_now())
             collect(mut s)
             watch_downloads(mut s)
+            watch_session(mut s)
             let gone = queue_art(mut s, at, turn)
             act(mut s, at)
             tend_chat(mut s, mut titles)
             watch_disks(mut s)
             tend_night(mut s)
+            sync_tray_games(s, mut tray_keys)
+            if dressed && !s.hidden && s.now >= win_at {
+                win_at = s.now + 5
+                save_window(mut s, at)
+            }
             if tend_update(mut s, at) { r.request_quit() }
 
             let _ = HostSys.tray(if s.saved.tray { 1 } else { 0 })
+            let picked = HostSys.tray_game()
+            if picked >= 0 && picked.to_u64() < tray_keys.len() {
+                update(mut s, .Play { key: tray_keys[picked.to_u64()].clone() })
+                act(mut s, at)
+                r.invalidate(ui.app.MAIN)
+            }
             let said = HostSys.tray_said()
             if said & 4 != 0 {
                 if s.alert_page is .Some(page) {
@@ -101,6 +120,7 @@ pub fn main() -> u8 {
             }
             if changed { r.invalidate(ui.app.MAIN) }
         }
+        if dressed { save_window(mut s, at) }
         HostSys.chat_close()
         let _ = HostSys.tray(-1)
         0

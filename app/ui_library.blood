@@ -2,7 +2,7 @@
 namespace vapor
 
 fn library_page(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
-    if s.saved.mosaic && !s.games.is_empty() {
+    if s.saved.mosaic && !s.games.is_empty() && s.drive.is_empty() && !s.show_hidden {
         mosaic_page(s, mut v, full, tall)
         return
     }
@@ -11,12 +11,13 @@ fn library_page(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
     v.col("body", ui.Box { gap: 20.0, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
         let list = visible(s)
         tool_bar(s, mut v, w, list.len())
+        filter_chips(s, mut v)
         if s.games.is_empty() {
-            empty_state(mut v, "none", "No games found yet", "Vapor looks for games installed through Steam, Riot, Battle.net, Epic, the EA app, the Minecraft Launcher and the RSI Launcher on this PC. Install one and it will show up here.")
+            empty_state(mut v, "none", "No games found yet", "Vapor looks for games installed through Steam, Riot, Battle.net, Epic, the EA app, the Minecraft Launcher and the RSI Launcher on this PC. Install one, or add a standalone game under Filter.")
             return
         }
         if list.is_empty() {
-            empty_state(mut v, "nomatch", "Nothing matches", if s.collection.is_empty() { "Try another search, or change the filters." } else { "Open a game and add it to ${s.collection} to see it here." })
+            empty_state(mut v, "nomatch", "Nothing matches", if s.show_hidden { "You haven't hidden any games." } else if !s.drive.is_empty() { "No installed games were found on ${s.drive}." } else if s.collection.is_empty() { "Try another search, or change the filters." } else { "Open a game and add it to ${s.collection} to see it here." })
             return
         }
         let count = std.num.min(list.len(), s.shown)
@@ -121,7 +122,7 @@ fn tool_bar(s: State, mut v: ui.View<Msg>, w: f32, count: u64) {
     v.row("tools", ui.Box { h: .Fixed(44.0), gap: if tight { 5.0 } else { 10.0 }, align: .Center }) { mut v =>
         let from = match s.filter { .Some(source) => Source.label(source), .None => "All Games" }
         drop(s, mut v, "source", "", from, .Source, 220.0) { mut v =>
-            menu_row(mut v, "all", "", "All Games", "${s.games.len()}", s.filter is .None, 220.0, .Filter { source: .None })
+            menu_row(mut v, "all", "", "All Games", "${count_from(s, .None)}", s.filter is .None, 220.0, .Filter { source: .None })
             for source in sources(s) {
                 let name = Source.label(source)
                 menu_row(mut v, name, "", name, "${count_from(s, .Some(source))}", s.filter == .Some(source), 220.0, .Filter { source: .Some(source) })
@@ -144,16 +145,43 @@ fn tool_bar(s: State, mut v: ui.View<Msg>, w: f32, count: u64) {
             }
             upright(mut v, "s3", 22.0)
         }
-        drop(s, mut v, "filter", I_FILTER, "", .Filter, 220.0) { mut v =>
-            menu_row(mut v, "in", if s.saved.installed_only { I_CHECK } else { "" }, "Installed only", "", s.saved.installed_only, 220.0, .InstalledOnly)
+        drop(s, mut v, "filter", I_FILTER, "", .Filter, 240.0) { mut v =>
+            menu_row(mut v, "in", if s.saved.installed_only { I_CHECK } else { "" }, "Installed only", "", s.saved.installed_only, 240.0, .InstalledOnly)
             let fav = s.collection == FAVOURITES
-            menu_row(mut v, "fav", if fav { I_CHECK } else { "" }, "Favourites only", "", fav, 220.0, .ShowCollection { name: if fav { "" } else { FAVOURITES.clone() } })
-            menu_row(mut v, "again", I_REFRESH, "Refresh library", "", false, 220.0, .Rescan)
+            menu_row(mut v, "fav", if fav { I_CHECK } else { "" }, "Favourites only", "", fav, 240.0, .ShowCollection { name: if fav { "" } else { FAVOURITES.clone() } })
+            menu_row(mut v, "upd", if s.updates_only { I_CHECK } else { "" }, "Has update", "", s.updates_only, 240.0, .UpdatesOnly)
+            menu_row(mut v, "unp", if s.unplayed_only { I_CHECK } else { "" }, "Never played", "", s.unplayed_only, 240.0, .UnplayedOnly)
+            let hid_n = if s.saved.hidden.is_empty() { "" } else { "${s.saved.hidden.len()}" }
+            menu_row(mut v, "hid", if s.show_hidden { I_CHECK } else { I_HIDE }, "Hidden games", hid_n, s.show_hidden, 240.0, .ShowHidden)
+            rule(mut v, "fl")
+            menu_row(mut v, "add", I_PLUS, "Add a game…", "", false, 240.0, .OpenAddGame)
+            menu_row(mut v, "again", I_REFRESH, "Refresh library", "", false, 240.0, .Rescan)
         }
+        icon_btn(mut v, "rand", I_SHUFFLE, "Pick a random game", .Quiet, 40.0, .RandomGame)
         upright(mut v, "s4", 22.0)
         icon_btn(mut v, "grid", I_GRID, "Covers", if s.saved.listed || s.saved.mosaic { .Quiet } else { .Plain }, 40.0, .Listed { on: false })
         icon_btn(mut v, "list", I_LIST, "List", if s.saved.listed && !s.saved.mosaic { .Plain } else { .Quiet }, 40.0, .Listed { on: true })
         icon_btn(mut v, "mosaic", I_MOSAIC, "Mosaic", if s.saved.mosaic { .Plain } else { .Quiet }, 40.0, .Mosaic)
+    }
+}
+
+fn filter_chips(s: State, mut v: ui.View<Msg>) {
+    if s.drive.is_empty() && !s.updates_only && !s.unplayed_only && !s.show_hidden { return }
+    v.row("chips", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        if !s.drive.is_empty() { filter_chip(mut v, "drv", I_DISK, "Drive ${s.drive}", .ClearDrive) }
+        if s.updates_only { filter_chip(mut v, "upd", I_DOWNLOAD, "Has update", .UpdatesOnly) }
+        if s.unplayed_only { filter_chip(mut v, "unp", I_CLOCK, "Never played", .UnplayedOnly) }
+        if s.show_hidden { filter_chip(mut v, "hid", I_HIDE, "Hidden games", .ShowHidden) }
+    }
+}
+
+fn filter_chip(mut v: ui.View<Msg>, key: str, glyph: str, label: str, clear: Msg) {
+    let st = v.style(ui.Style { bg: .Some(tone(RAISED)), hover_bg: .Some(tone(PICKED)), radius: 16.0, border_w: 1.0, border: .Some(tone(CYAN)), pad: ui.Insets.xy(12.0, 6.0) })
+    v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center, style: st }) { mut v =>
+        v.on_click(clear.clone())
+        sym(mut v, "i", glyph, 13.0, CYAN)
+        words(mut v, "t", label, 13.0, SEMI, TEXT)
+        sym(mut v, "x", I_CLOSE, 11.0, DIM)
     }
 }
 
@@ -210,21 +238,35 @@ fn cover_card(s: State, mut v: ui.View<Msg>, ix: u64, g: Game, w: f32) {
 
 fn poster(s: State, mut v: ui.View<Msg>, g: Game, w: f32, over: bool) {
     let h = w * 1.44
+    let down = s.download_of(g.key)
     v.stack("poster", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         let src = cover_of(s, g)
         if is_ready(s, src) { art(mut v, "art", s, src, w, h, 11.0) } else { stand_in(s, mut v, "art", g, w, h, 11.0) }
-        if !g.installed && s.download_of(g.key) is .None {
+        if !g.installed && down is .None {
             let dull = v.style(ui.Style { bg: .Some(fade(BASE, 0.45)), radius: 11.0 })
             v.rect("dull", ui.Box { w: .Fixed(w), h: .Fixed(h), style: dull })
         }
         badge(s, mut v, g, w, h)
         let loved = s.is_favourite(g.key)
-        if loved {
+        if !over && loved {
             v.row("top", ui.Box { w: .Fixed(w), justify: .End, pad: ui.Insets.all(12.0) }) { mut v => sym(mut v, "i", I_HEARTED, 22.0, 0xFFFFFF) }
         }
         // Only on the cover the pointer is on, so that the wall stays a wall of covers.
-        if over && g.remove != .Nothing {
-            v.row("tools", ui.Box { w: .Fixed(w), pad: ui.Insets.all(8.0) }) { mut v => icon_btn(mut v, "remove", I_TRASH, "Uninstall ${g.name}", .Plain, 36.0, .Remove { key: g.key.clone() }) }
+        if over {
+            v.row("tools", ui.Box { w: .Fixed(w), pad: ui.Insets.all(8.0) }) { mut v =>
+                if g.remove != .Nothing { icon_btn(mut v, "remove", I_TRASH, "Uninstall ${g.name}", .Plain, 34.0, .Remove { key: g.key.clone() }) }
+                v.space()
+                icon_btn(mut v, "love", if loved { I_HEARTED } else { I_HEART }, "Favourite ${g.name}", .Plain, 34.0, .Favourite { key: g.key.clone() })
+            }
+            let busy = if down is .Some(d) { d.running || d.done > 0 } else { false }
+            let needs_upd = if down is .Some(d) { d.needs_update() } else { false }
+            if !busy {
+                v.col("quick", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
+                    if needs_upd { btn_h(mut v, "go", I_DOWNLOAD, "Update", .Primary, 38.0, .UpdateGame { key: g.key.clone() }) }
+                    else if g.installed { btn_h(mut v, "go", I_PLAY, "Play", .Primary, 38.0, .Play { key: g.key.clone() }) }
+                    else { btn_h(mut v, "go", I_DOWNLOAD, "Install", .Primary, 38.0, .Play { key: g.key.clone() }) }
+                }
+            }
         }
     }
 }
@@ -241,7 +283,8 @@ fn game_list(s: State, mut v: ui.View<Msg>, list: Vec<u64>, count: u64, w: f32) 
                 wide_art(s, mut v, "art", g, 92.0, 50.0, 7.0)
                 v.col("words", ui.Box { w: .Fixed(name_w), gap: 4.0 }) { mut v =>
                     line(mut v, "name", g.name, name_w, 16.0, SEMI, TEXT)
-                    words(mut v, "from", Source.label(g.source), 13.0, REGULAR, FAINT)
+                    if s.playing_now(g) { words(mut v, "from", "${Source.label(g.source)}  •  Playing now", 13.0, MEDIUM, GREEN) }
+                    else { words(mut v, "from", Source.label(g.source), 13.0, REGULAR, FAINT) }
                 }
                 if roomy {
                     cell(mut v, "time", if g.minutes > 0 { hours(g.minutes) } else { "" }, 90.0)

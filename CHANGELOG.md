@@ -1,5 +1,13 @@
 # What's new
 
+## 0.10.0
+
+- **Hide games** from your library, Home and Quick Launch from a game's **…** menu or **Manage** tab, and view or restore them under **Filter › Hidden games**.
+- **Add custom games and custom artwork:** add any standalone Windows `.exe` (with optional launch arguments) from **Library › Filter** or **Settings › Library**, and choose a custom cover or backdrop image on any game's **Manage** tab.
+- **Local playtime tracking & Playing now:** Vapor now tracks playtime for non-Steam games you launch from it—updating **Most played** and **Mosaic** sizing—and shows a live **Playing** badge while you're in a game.
+- **Library upgrades:** hover over any cover to **Play** / **Update** or toggle **Favourite**, filter by **Has update** or **Never played**, click the shuffle icon to pick a random game, and click any drive in the top-bar storage popover to jump straight to its largest games.
+- **Quality of life:** the **Friends** tab now shows an unread badge, the system tray right-click menu lists your recent and favourite games for quick launch, Vapor remembers your window position, size and library sort, and the screenshot lightbox supports Left/Right navigation, **Copy image** and **Show in Explorer**.
+
 ## 0.9.0
 
 - The library has a new view, **Mosaic**, that shows all your installed games at once. The ones you play most are large and in the middle, the rest smaller and around them. Choose it next to Covers and List, or in **Settings › Appearance**.

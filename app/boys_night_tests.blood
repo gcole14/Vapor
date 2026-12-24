@@ -212,7 +212,7 @@ test "without a server the installed game just starts, and nobody else hears of 
     assert !s.acts.any({ a => a is .Fetch { id: _, url: _, body: _ } }) && s.twins.is_empty()
 
     let without = State.new()
-    assert !sources(without).contains(.BoysNight) && !night_shown(without) && sources(without).len() == SOURCES.len() - 1
+    assert !sources(without).contains(.BoysNight) && !sources(without).contains(.Custom) && !night_shown(without) && sources(without).len() == SOURCES.len() - 2
 }
 
 test "the server is saved from Settings, and can't change during an update" {

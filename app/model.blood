@@ -2,9 +2,9 @@
 namespace vapor
 
 @derive(Copy, Eq, Show)
-pub enum Source { Steam, Riot, Blizzard, Epic, Ea, Minecraft, Rsi, BoysNight }
+pub enum Source { Steam, Riot, Blizzard, Epic, Ea, Minecraft, Rsi, BoysNight, Custom }
 
-pub const SOURCES: [Source; 8] = [Source.Steam, Source.Riot, Source.Blizzard, Source.Epic, Source.Ea, Source.Minecraft, Source.Rsi, Source.BoysNight]
+pub const SOURCES: [Source; 9] = [Source.Steam, Source.Riot, Source.Blizzard, Source.Epic, Source.Ea, Source.Minecraft, Source.Rsi, Source.BoysNight, Source.Custom]
 
 pub fn Source.label(s: Source) -> str {
     match s {
@@ -16,6 +16,7 @@ pub fn Source.label(s: Source) -> str {
         .Minecraft => "Minecraft"
         .Rsi => "RSI Launcher"
         .BoysNight => NIGHT.clone()
+        .Custom => "Custom"
     }
 }
 

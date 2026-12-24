@@ -15,23 +15,33 @@ extern service HostSys {
     fn open_uri(uri: [u8]) -> i32 = "vapor_open_uri"
     fn country(mut out: [u8]) -> u64 = "vapor_country"
     fn run(exe: [u8], args: [u8]) -> i32 = "vapor_run"
+    fn run_track(exe: [u8], args: [u8], mut pid: u32) -> i32 = "vapor_run_track"
+    fn pid_alive(pid: u32) -> i32 = "vapor_pid_alive"
+    fn dir_running(dir: [u8]) -> i32 = "vapor_dir_running"
     fn installer_start(exe: [u8], args: [u8]) -> i32 = "vapor_installer_start"
     fn installer_state(mut code: u32) -> i32 = "vapor_installer_state"
     fn programs(mut out: [u8]) -> u64 = "vapor_programs"
     fn store_app(family: [u8], mut out: [u8]) -> u64 = "vapor_store_app"
     fn start_app(id: [u8]) -> i32 = "vapor_start_app"
     fn clipboard(text: [u8]) -> i32 = "vapor_clipboard"
+    fn clipboard_image(w: u32, h: u32, rgba: [u8]) -> i32 = "vapor_clipboard_image"
     fn icon(path: [u8], size: u32, mut out: [u8]) -> i32 = "vapor_icon"
     fn dress_window(rgb: u32) -> i32 = "vapor_dress_window"
     fn front() = "vapor_front"
+    fn window_get(mut x: i32, mut y: i32, mut w: i32, mut h: i32, mut max: i32) -> i32 = "vapor_window_get"
+    fn window_set(x: i32, y: i32, w: i32, h: i32, max: i32) -> i32 = "vapor_window_set"
     fn only_copy() -> i32 = "vapor_only_copy"
     fn tray(on: i32) -> i32 = "vapor_tray"
     fn tray_said() -> u32 = "vapor_tray_said"
+    fn tray_games(names: [u8]) = "vapor_tray_games"
+    fn tray_game() -> i32 = "vapor_tray_game"
     fn in_front() -> i32 = "vapor_in_front"
     fn notify(text: [u8]) -> i32 = "vapor_notify"
     fn autostart(want: i32) -> i32 = "vapor_autostart"
     fn font(ix: u32, mut out: [u8]) -> u64 = "vapor_font"
     fn open_folder(dir: [u8]) -> i32 = "vapor_open_folder"
+    fn reveal_file(path: [u8]) -> i32 = "vapor_reveal_file"
+    fn pick_file(kind: u32, mut out: [u8]) -> u64 = "vapor_pick_file"
     fn utc_offset() -> i32 = "vapor_utc_offset"
     fn disk(ix: u32, mut name: [u8], mut free: u64, mut total: u64) -> u64 = "vapor_disk"
     fn chat_start(dir: [u8], rgb: u32) = "vapor_chat_start"
@@ -125,6 +135,12 @@ pub fn program_icon(path: str, size: u32) -> Option<image.Image> needs { HostSys
     .Some(image.Image { w: size, h: size, pixels: move buf })
 }
 
+pub fn pick_file(kind: u32) -> str needs { HostSys } {
+    let buf = std.Vec.zeroed_u8(4096)
+    let n = HostSys.pick_file(kind, mut buf)
+    std.text.from_utf8_lossy(buf.view_of()[0..n])
+}
+
 /// Keeps Steam's web chat in the hole that the page leaves for it, and learns how it is doing.
 pub fn tend_chat(mut s: State, mut turn: u32) needs { HostSys } {
     s.chat = match HostSys.chat_state() {
@@ -143,7 +159,7 @@ pub fn tend_chat(mut s: State, mut turn: u32) needs { HostSys } {
     let h: u32 = 0
     HostSys.page_size(mut w, mut h)
     let hole = chat_hole(s, w.to_f32() / 100.0, h.to_f32() / 100.0)
-    let covered = s.menu != .Closed || s.palette || !s.asking.is_empty() || !s.zoom.is_empty()
+    let covered = s.menu != .Closed || s.palette || !s.asking.is_empty() || !s.zoom.is_empty() || s.adding_game
     if hole is .Some((left, top)) && !s.hidden { HostSys.chat_place(1, if covered { 1 } else { 0 }, left.to_i32(), top.to_i32(), 0, 0) }
     else { HostSys.chat_place(0, 0, 0, 0, 0, 0) }
 }

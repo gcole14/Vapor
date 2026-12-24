@@ -82,6 +82,9 @@ static BOOL WINAPI fake_close(HINTERNET h) { (void)h; return TRUE; }
 
 int32_t vapor_installer_start(const uint8_t *exe, size_t exe_len, const uint8_t *args, size_t args_len);
 int32_t vapor_installer_state(uint32_t *code);
+int32_t vapor_pid_alive(uint32_t pid);
+void    vapor_tray_games(const uint8_t *names, size_t len);
+int32_t vapor_tray_game(void);
 void    vapor_chat_moved(void) {}
 
 static int g_bad;
@@ -185,6 +188,13 @@ int main(int argc, char **argv) {
         CHECK(vapor_installer_state(&code) == 0);
     }
     CHECK(vapor_installer_start((const uint8_t *)game, strlen(game), NULL, 0) == 0);
+
+    // Process tracking and tray quick-launch helpers.
+    CHECK(vapor_pid_alive(GetCurrentProcessId()) == 1);
+    CHECK(vapor_pid_alive(0) == 0);
+    const char *tray_list = "Elden Ring\nHades & Co\nMinecraft";
+    vapor_tray_games((const uint8_t *)tray_list, strlen(tray_list));
+    CHECK(vapor_tray_game() == -1);
 
     puts(g_bad ? "host tests failed" : "ok: host tests");
     return g_bad != 0;

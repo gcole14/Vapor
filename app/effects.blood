@@ -144,6 +144,92 @@ priv fn listen(mut s: State) needs { HostSys, std.sys.Random } {
     s.auth = .Waiting { port, nonce: move nonce }
 }
 
+priv fn is_launcher_exe(path: str) -> bool {
+    let low = std.text.lower(path.replace("\\", "/"))
+    low.ends_with("/riotclientservices.exe") || low.ends_with("/battle.net.exe") || low.ends_with("/rsi launcher.exe") ||
+        low.ends_with("/minecraftlauncher.exe") || low.ends_with("/epicgameslauncher.exe") || low.ends_with("/eadesktop.exe")
+}
+
+priv fn copy_image(mut s: State, at: Places, src: str) needs { std.sys.Fs, HostSys } {
+    let bytes = if src.starts_with("https://") { read_file(cache_path(at, full_src(src))) } else { read_file(src) }
+    if bytes.is_empty() {
+        say(mut s, "Wait for the image to finish loading first.")
+        return
+    }
+    let img = image.decode(bytes.view_of(), image.Caps.default()) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+        say(mut s, "Vapor couldn't copy that image.")
+        return
+    } }
+    if HostSys.clipboard_image(img.w, img.h, img.pixels.view_of()) == 0 { say(mut s, "Vapor couldn't use the clipboard.") }
+    else { say(mut s, "Image copied to clipboard") }
+}
+
+priv fn pick_custom_art(mut s: State, at: Places, key: str, hero: bool) needs { std.sys.Fs, HostSys } {
+    let path = pick_file(1)
+    if path.is_empty() { return }
+    let bytes = read_file(path)
+    if bytes.is_empty() {
+        say(mut s, "Vapor couldn't read that image.")
+        return
+    }
+    let _ = image.decode(bytes.view_of(), image.Caps.default()) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+        say(mut s, "Choose a PNG, JPEG or WebP image.")
+        return
+    } }
+    let tag = digest(bytes.view_of())[..16].clone()
+    let dst = "${at.home}/art/user-$tag.img"
+    std.sys.Fs.write_atomic(dst, bytes.view_of()) catch { std.sys.IoError { .. } => {
+        say(mut s, "Vapor couldn't save that image.")
+        return
+    } }
+    set_custom_art(mut s, key, hero, dst)
+}
+
+/// Polls the active non-Steam play session so local playtime accumulates accurately.
+pub fn watch_session(mut s: State) needs { HostSys } {
+    let .Some(sess) = s.session.clone() else { return }
+    if s.now < s.session_at { return }
+    s.session_at = s.now + 5
+    let alive = if sess.pid != 0 {
+        HostSys.pid_alive(sess.pid) == 1
+    } else if find_game(s, sess.key) is .Some(i) {
+        !s.games[i].dir.is_empty() && HostSys.dir_running(std.bytes.of_str(s.games[i].dir)) == 1
+    } else { false }
+    session_tick(mut s, alive)
+}
+
+/// Saves the window's position, size and maximized state when they change.
+pub fn save_window(mut s: State, at: Places) needs { std.sys.Fs, HostSys } {
+    let x: i32 = 0
+    let y: i32 = 0
+    let w: i32 = 0
+    let h: i32 = 0
+    let max_i: i32 = 0
+    if HostSys.window_get(mut x, mut y, mut w, mut h, mut max_i) == 0 { return }
+    let max = max_i != 0
+    if s.saved.win_x == x && s.saved.win_y == y && s.saved.win_w == w && s.saved.win_h == h && s.saved.win_max == max { return }
+    s.saved.win_x = x
+    s.saved.win_y = y
+    s.saved.win_w = w
+    s.saved.win_h = h
+    s.saved.win_max = max
+    std.sys.Fs.write_atomic("${at.home}/settings.json", std.bytes.of_str(std.json.encode(s.saved))) ?? ()
+}
+
+/// Keeps the tray right-click menu synced with the user's top recent/favourite installed games.
+pub fn sync_tray_games(s: State, mut last_keys: Vec<str>) needs { HostSys } {
+    let ixs = tray_games(s)
+    let keys: Vec<str> = []
+    let names: Vec<str> = []
+    for i in ixs {
+        keys.push(s.games[i].key.clone())
+        names.push(s.games[i].name.clone())
+    }
+    if keys == last_keys { return }
+    HostSys.tray_games(std.bytes.of_str(std.text.join(names, "\n")))
+    last_keys = move keys
+}
+
 pub fn act(mut s: State, at: Places) needs { std.sys.Fs, std.sys.Random, HostSys } {
     let acts = std.mem.take(mut s.acts)
     for a in acts {
@@ -154,14 +240,35 @@ pub fn act(mut s: State, at: Places) needs { std.sys.Fs, std.sys.Random, HostSys
                     else if uri.starts_with("origin2:") { "Windows couldn't open that. Is the EA app installed?" }
                     else { "Windows couldn't open that link." })
             }
-            .Run { path, args } => if HostSys.run(std.bytes.of_str(path), std.bytes.of_str(args)) == 0 {
-                say(mut s, "Windows couldn't start that. Refresh the library in case the game has moved.")
+            .Run { path, args } => {
+                let pid: u32 = 0
+                if HostSys.run_track(std.bytes.of_str(path), std.bytes.of_str(args), mut pid) == 0 {
+                    say(mut s, "Windows couldn't start that. Refresh the library in case the game has moved.")
+                } else if pid != 0 && !is_launcher_exe(path) {
+                    if s.session is .Some(sess) {
+                        if sess.pid == 0 {
+                            let next = sess.clone()
+                            next.pid = pid
+                            next.confirmed = true
+                            next.started_at = s.now
+                            next.seen_at = s.now
+                            s.session = .Some(move next)
+                        }
+                    }
+                }
             }
             .StartApp { id } => if HostSys.start_app(std.bytes.of_str(id)) == 0 {
                 say(mut s, "Windows couldn't start that game. Refresh the library in case it was removed.")
             }
             .Folder { dir } => if HostSys.open_folder(std.bytes.of_str(dir)) == 0 { say(mut s, "Windows couldn't open that folder.") }
+            .ShowFile { path } => if HostSys.reveal_file(std.bytes.of_str(path)) == 0 { say(mut s, "Windows couldn't show that file.") }
             .Copy { text } => if HostSys.clipboard(std.bytes.of_str(text)) == 0 { say(mut s, "Vapor couldn't use the clipboard.") }
+            .CopyImage { src } => copy_image(mut s, at, src)
+            .PickCustomExe => {
+                let path = pick_file(0)
+                if !path.is_empty() { set_custom_exe(mut s, path) }
+            }
+            .PickArt { key, hero } => pick_custom_art(mut s, at, key, hero)
             .Fetch { id, url, body } => if HostSys.http_start(id, std.bytes.of_str(url), std.bytes.of_str(body)) == 0 {
                 finish(mut s, id, 0, [])
             }
@@ -311,7 +418,7 @@ priv fn cache_path(at: Places, src: str) -> str {
     "${at.home}/art/$name"
 }
 
-priv fn keeps(kind: ArtKind) -> bool { kind == .Cover || kind == .Hero }
+priv fn keeps(kind: ArtKind) -> bool { kind == .Cover || kind == .Hero || kind == .Full }
 
 /// A picture's own path or link, without Vapor's marks.
 priv fn bare(src: str) -> str { if src.starts_with(FULL_PREFIX) { src[FULL_PREFIX.len()..].clone() } else { src.clone() } }

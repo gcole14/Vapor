@@ -13,15 +13,15 @@ Vapor looks for a new version every two minutes. When there is one, **Update and
 ## What it does
 
 - **Home:** your last game, recent games and friends who are online.
-- **Library:** finds installed games from all seven launchers and starts them. With a Steam key it also lists games you own but haven't installed. Sort, filter, mark favourites and make collections. See it as covers, as a list, or as a mosaic of everything installed with your most played games large in the middle.
+- **Library:** finds installed games from all seven launchers and starts them, and lets you add standalone `.exe` games. With a Steam key it also lists games you own but haven't installed. Sort, filter (including **Has update**, **Never played**, and **Hidden games**), hide games, pick a random game, mark favourites and make collections. See it as covers (with hover Play/Favourite), as a list, or as a mosaic of everything installed with your most played games large in the middle.
 - **Uninstall:** use the bin on a game in the library, or its **…** menu. Vapor asks first, then runs the uninstaller that the game's launcher registered with Windows.
-- **Game pages:** screenshots, achievements, install size, and links to a game's files and settings.
+- **Game pages:** screenshots (with fullscreen navigation, copy to clipboard, and Show in Explorer), achievements, install size, custom cover and backdrop artwork, hide toggle, and links to a game's files and settings.
 - **Discover:** browse, search and read Steam store pages. Buying and installing happen in the Steam app.
 - **News:** patch notes and news for your games, sales at the launchers, Epic's free games, discounts on your Steam wishlist, popular games on sale and new releases. Vapor follows the games you played last, plus League of Legends and Deadlock. Change that in **Settings › News**.
 - **Downloads:** Steam downloads in progress, pending game updates (Steam, Battle.net and Minecraft: Java Edition) you can start from Vapor, and recently completed updates.
 - **Friends:** see who is playing what, join open lobbies and servers, and chat. The conversation is Steam's own web chat, shown inside Vapor.
-- **Storage:** point at the drive icon beside Settings to see the room left on each drive.
-- **Quick launch:** press **Ctrl+K** anywhere, type a name and press Enter to play.
+- **Storage:** point at the drive icon beside Settings to see the room left on each drive, and click any drive to view its largest games.
+- **Quick launch:** press **Ctrl+K** anywhere, type a name and press Enter to play, or right-click Vapor's system tray icon to launch recent and favourite games directly.
 
 Vapor can also start with Windows, stay in the system tray when you close it, and tell you when a friend starts playing, a download finishes, a game is free or on sale, or a game you follow has an update. All of these are in **Settings**.
 

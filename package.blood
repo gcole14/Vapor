@@ -1,6 +1,6 @@
 Package {
     name: "vapor"
-    version: "0.9.0"
+    version: "0.10.0"
     entry: "vapor.main"
     toolchain: "0.0.19"
     deps: [
@@ -13,7 +13,7 @@ Package {
         windows: Link {
             c_sources: ["host/vapor_host.c", "host/vapor_chat.c", "host/vapor_update.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-Wall", "-Wextra", "-DCOBJMACROS"]
-            libs: ["winhttp", "bcrypt", "ws2_32", "crypt32", "shell32", "advapi32", "user32", "gdi32", "dwmapi", "uxtheme", "ole32", "version", "WebView2LoaderStatic"]
+            libs: ["winhttp", "bcrypt", "ws2_32", "crypt32", "shell32", "advapi32", "user32", "gdi32", "dwmapi", "uxtheme", "ole32", "version", "comdlg32", "WebView2LoaderStatic"]
             lib_dirs: ["host/webview2"]
         }
     }

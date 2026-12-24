@@ -1,7 +1,7 @@
 /// Settings, in sections.
 namespace vapor
 
-pub const VERSION: str = "0.9.0"
+pub const VERSION: str = "0.10.0"
 
 fn section_icon(x: Section) -> str {
     match x {
@@ -145,7 +145,8 @@ fn library_section(s: State, mut v: ui.View<Msg>, w: f32) {
         words(mut v, "t", "Games on this PC", 18.0, SEMI, TEXT)
         for source in sources(s) {
             let n: u64 = 0
-            for g in s.local { if g.source == source && (g.installed || source != .BoysNight) { n += 1 } }
+            if source == .Custom { n = s.saved.custom.len() }
+            else { for g in s.local { if g.source == source && (g.installed || source != .BoysNight) { n += 1 } } }
             let name = Source.label(source)
             v.row(name, ui.Box { w: .Fixed(340.0) }) { mut v =>
                 words(mut v, "n", name, 16.0, REGULAR, TEXT)
@@ -154,7 +155,10 @@ fn library_section(s: State, mut v: ui.View<Msg>, w: f32) {
             }
         }
         v.spacer("gap", .Fill, .Fixed(2.0))
-        btn(mut v, "scan", I_REFRESH, "Look again", .Plain, .Rescan)
+        v.row("actions", ui.Box { gap: 10.0 }) { mut v =>
+            btn(mut v, "scan", I_REFRESH, "Look again", .Plain, .Rescan)
+            btn(mut v, "add", I_PLUS, "Add a game", .Plain, .OpenAddGame)
+        }
     }
     rule(mut v, "l2")
     if s.saved.boys_night.is_empty() {

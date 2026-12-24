@@ -14,6 +14,8 @@
 #include <dwmapi.h>
 #include <uxtheme.h>
 #include <shellapi.h>
+#include <commdlg.h>
+#include <tlhelp32.h>
 #include <appmodel.h>
 #include <winhttp.h>
 #include <stdbool.h>
@@ -25,6 +27,8 @@
 #define MAX_RESPONSE_BYTES (16u * 1024u * 1024u)
 #define MAX_TEXT_BYTES     (64u * 1024u)
 #define HTTP_THREADS       6
+
+static HWND g_main;
 
 // ---------------------------------------------------------------------------------- text
 
@@ -401,6 +405,42 @@ int32_t vapor_open_folder(const uint8_t *dir, size_t len) {
     return ok;
 }
 
+// Shows a local file selected in File Explorer.
+int32_t vapor_reveal_file(const uint8_t *path, size_t len) {
+    wchar_t *w = widen(path, len);
+    int32_t  ok = 0;
+    if (w && wcslen(w) > 3 && wcslen(w) < MAX_PATH && w[1] == L':') {
+        for (wchar_t *c = w; *c; c++) if (*c == L'/') *c = L'\\';
+        DWORD attr = GetFileAttributesW(w);
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            wchar_t arg[MAX_PATH + 16];
+            swprintf_s(arg, MAX_PATH + 16, L"/select,\"%s\"", w);
+            ok = (INT_PTR)ShellExecuteW(NULL, L"open", L"explorer.exe", arg, NULL, SW_SHOWNORMAL) > 32;
+        }
+    }
+    free(w);
+    return ok;
+}
+
+// Opens a Windows file picker. `kind` 0 = .exe program, 1 = image file.
+// Writes the chosen UTF-8 path with forward slashes, or returns 0 if cancelled.
+uint64_t vapor_pick_file(uint32_t kind, uint8_t *out, size_t cap) {
+    wchar_t file[MAX_PATH] = L"";
+    OPENFILENAMEW ofn = {
+        .lStructSize = sizeof ofn,
+        .hwndOwner = g_main,
+        .lpstrFilter = kind == 0 ? L"Programs (*.exe)\0*.exe\0All files (*.*)\0*.*\0"
+                                 : L"Images (*.png;*.jpg;*.jpeg;*.webp)\0*.png;*.jpg;*.jpeg;*.webp\0All files (*.*)\0*.*\0",
+        .lpstrFile = file,
+        .nMaxFile = MAX_PATH,
+        .Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+    };
+    if (!GetOpenFileNameW(&ofn)) return 0;
+    for (wchar_t *c = file; *c; c++) if (*c == L'\\') *c = L'/';
+    int got = WideCharToMultiByte(CP_UTF8, 0, file, -1, (char *)out, (int)(cap < INT32_MAX ? cap : INT32_MAX), NULL, NULL);
+    return got > 1 ? (uint64_t)got - 1 : 0;
+}
+
 // Drive `ix`, counting from A. Writes its letter, a colon and its name, such as "C:Windows".
 // Returns the bytes written, or 0 when there is no such drive in this PC or it has no disk in it.
 uint64_t vapor_disk(uint32_t ix, uint8_t *out, size_t cap, uint64_t *free_bytes, uint64_t *total) {
@@ -464,6 +504,73 @@ int32_t vapor_run(const uint8_t *exe, size_t exe_len, const uint8_t *args, size_
     free(path);
     free(a);
     return ok;
+}
+
+// Starts an installed .exe and reports its process id when available. Returns 1 on success.
+int32_t vapor_run_track(const uint8_t *exe, size_t exe_len, const uint8_t *args, size_t args_len, uint32_t *pid) {
+    *pid = 0;
+    wchar_t *path = widen(exe, exe_len), *a = args_len ? widen(args, args_len) : NULL, dir[MAX_PATH];
+    int32_t  ok = 0;
+    if ((a || !args_len) && program_there(path, dir)) {
+        SHELLEXECUTEINFOW x = { .cbSize = sizeof x, .fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+                                .lpVerb = L"open", .lpFile = path, .lpParameters = a, .lpDirectory = dir, .nShow = SW_SHOWNORMAL };
+        if (ShellExecuteExW(&x)) {
+            ok = 1;
+            if (x.hProcess) {
+                *pid = GetProcessId(x.hProcess);
+                CloseHandle(x.hProcess);
+            }
+        }
+    }
+    free(path);
+    free(a);
+    return ok;
+}
+
+// Returns 1 when process `pid` is still running.
+int32_t vapor_pid_alive(uint32_t pid) {
+    if (pid == 0) return 0;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+    if (!h) return 0;
+    DWORD code = 0;
+    bool  alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT && GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    CloseHandle(h);
+    return alive ? 1 : 0;
+}
+
+// Returns 1 when any running process (other than known launchers/uninstallers) lives under `dir`.
+int32_t vapor_dir_running(const uint8_t *dir, size_t len) {
+    wchar_t *want = widen(dir, len);
+    if (!want || wcslen(want) < 4 || want[1] != L':') { free(want); return 0; }
+    for (wchar_t *c = want; *c; c++) if (*c == L'/') *c = L'\\';
+    size_t n = wcslen(want);
+    while (n > 3 && want[n - 1] == L'\\') want[--n] = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) { free(want); return 0; }
+    PROCESSENTRY32W pe = { .dwSize = sizeof pe };
+    int32_t         found = 0;
+    DWORD           self = GetCurrentProcessId();
+    for (BOOL more = Process32FirstW(snap, &pe); more && !found; more = Process32NextW(snap, &pe)) {
+        if (pe.th32ProcessID == 0 || pe.th32ProcessID == self) continue;
+        HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+        if (!hp) continue;
+        wchar_t img[MAX_PATH];
+        DWORD   cap = MAX_PATH;
+        if (QueryFullProcessImageNameW(hp, 0, img, &cap) && _wcsnicmp(img, want, n) == 0 && (img[n] == L'\\' || img[n] == 0)) {
+            const wchar_t *base = wcsrchr(img, L'\\');
+            base = base ? base + 1 : img;
+            if (_wcsicmp(base, L"Battle.net.exe") != 0 && _wcsicmp(base, L"RiotClientServices.exe") != 0 &&
+                _wcsicmp(base, L"EpicGamesLauncher.exe") != 0 && _wcsicmp(base, L"EADesktop.exe") != 0 &&
+                _wcsicmp(base, L"RSI Launcher.exe") != 0 && _wcsicmp(base, L"MinecraftLauncher.exe") != 0 &&
+                _wcsnicmp(base, L"unins", 5) != 0) {
+                found = 1;
+            }
+        }
+        CloseHandle(hp);
+    }
+    CloseHandle(snap);
+    free(want);
+    return found;
 }
 
 static HANDLE g_installer; // the one that is running
@@ -616,6 +723,42 @@ int32_t vapor_clipboard(const uint8_t *text, size_t len) {
     return ok;
 }
 
+// Copies straight RGBA pixels (w x h) to the clipboard as a bottom-up 32-bit DIB. Returns 1 on success.
+int32_t vapor_clipboard_image(uint32_t w, uint32_t h, const uint8_t *rgba, size_t len) {
+    if (w == 0 || h == 0 || w > 8192 || h > 8192) return 0;
+    size_t pixels = (size_t)w * (size_t)h * 4u;
+    if (!rgba || len < pixels) return 0;
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + pixels);
+    if (!mem) return 0;
+    uint8_t *p = GlobalLock(mem);
+    int32_t  ok = 0;
+    if (p) {
+        BITMAPINFOHEADER hdr = { .biSize = sizeof hdr, .biWidth = (LONG)w, .biHeight = (LONG)h, .biPlanes = 1,
+                                 .biBitCount = 32, .biCompression = BI_RGB, .biSizeImage = (DWORD)pixels };
+        memcpy(p, &hdr, sizeof hdr);
+        uint8_t *dst = p + sizeof hdr;
+        size_t   row = (size_t)w * 4u;
+        for (uint32_t y = 0; y < h; y++) {
+            const uint8_t *src_row = rgba + (size_t)(h - 1u - y) * row;
+            uint8_t       *dst_row = dst + (size_t)y * row;
+            for (uint32_t x = 0; x < w; x++) {
+                dst_row[x * 4 + 0] = src_row[x * 4 + 2];
+                dst_row[x * 4 + 1] = src_row[x * 4 + 1];
+                dst_row[x * 4 + 2] = src_row[x * 4 + 0];
+                dst_row[x * 4 + 3] = 255;
+            }
+        }
+        GlobalUnlock(mem);
+        if (OpenClipboard(NULL)) {
+            EmptyClipboard();
+            ok = SetClipboardData(CF_DIB, mem) != NULL;
+            CloseClipboard();
+        }
+    }
+    if (!ok) GlobalFree(mem);
+    return ok;
+}
+
 // ---------------------------------------------------------------------------------------- icons
 
 // Writes the first icon in an .exe or .ico as size x size straight RGBA. Returns 1 on success.
@@ -657,8 +800,6 @@ int32_t vapor_icon(const uint8_t *path, size_t path_len, uint32_t size, uint8_t 
 }
 
 // ------------------------------------------------------------------------------ window and tray
-
-static HWND g_main;
 
 void vapor_chat_moved(void); // in vapor_chat.c
 
@@ -725,31 +866,107 @@ void vapor_front(void) {
     SetForegroundWindow(g_main);
 }
 
-#define TRAY_OPEN 1u
-#define TRAY_QUIT 2u
-#define TRAY_NOTICE 4u // a notification was clicked
-#define WM_TRAY   (WM_APP + 1)
-#define WM_REOPEN (WM_APP + 2)
+// Reads the main window's normal position/size and whether it is maximized. Returns 1 on success.
+int32_t vapor_window_get(int32_t *x, int32_t *y, int32_t *w, int32_t *h, int32_t *max) {
+    if (!g_main) return 0;
+    WINDOWPLACEMENT wp = { .length = sizeof wp };
+    if (!GetWindowPlacement(g_main, &wp)) return 0;
+    RECT r = wp.rcNormalPosition;
+    if (r.right - r.left < 760 || r.bottom - r.top < 560) return 0;
+    *x = r.left;
+    *y = r.top;
+    *w = r.right - r.left;
+    *h = r.bottom - r.top;
+    *max = wp.showCmd == SW_SHOWMAXIMIZED ? 1 : 0;
+    return 1;
+}
+
+// Restores the main window's position and size when it sits on a connected monitor.
+int32_t vapor_window_set(int32_t x, int32_t y, int32_t w, int32_t h, int32_t max) {
+    if (!g_main || w < 760 || h < 560) return 0;
+    RECT rc = { x, y, x + w, y + h };
+    if (!MonitorFromRect(&rc, MONITOR_DEFAULTTONULL)) return 0;
+    WINDOWPLACEMENT wp = { .length = sizeof wp };
+    if (!GetWindowPlacement(g_main, &wp)) return 0;
+    wp.rcNormalPosition = rc;
+    wp.showCmd = max ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+    return SetWindowPlacement(g_main, &wp) ? 1 : 0;
+}
+
+#define TRAY_OPEN      1u
+#define TRAY_QUIT      2u
+#define TRAY_NOTICE    4u // a notification was clicked
+#define TRAY_GAME_BASE 16u
+#define TRAY_MAX_GAMES 5u
+#define WM_TRAY        (WM_APP + 1)
+#define WM_REOPEN      (WM_APP + 2)
 static const wchar_t TRAY_CLASS[] = L"VaporTray";
 
 static HWND            g_tray;
 static bool            g_tray_on;
 static uint32_t        g_tray_said;
+static wchar_t         g_tray_games[TRAY_MAX_GAMES][128];
+static uint32_t        g_tray_game_count;
+static int32_t         g_tray_game_picked = -1;
 static UINT            g_taskbar_made;
 static NOTIFYICONDATAW g_nid;
 // Without a tray icon of its own, a notification brings one along until this time.
 static uint64_t        g_notice_until;
 
+// Updates the quick-launch games shown in the tray context menu (newline-separated UTF-8 names).
+void vapor_tray_games(const uint8_t *names, size_t len) {
+    g_tray_game_count = 0;
+    if (!names || len == 0) return;
+    size_t at = 0;
+    while (at < len && g_tray_game_count < TRAY_MAX_GAMES) {
+        size_t end = at;
+        while (end < len && names[end] != '\n') end++;
+        if (end > at) {
+            wchar_t *w = widen(names + at, end - at);
+            if (w) {
+                wchar_t *dst = g_tray_games[g_tray_game_count];
+                size_t   j = 0;
+                for (size_t i = 0; w[i] && j + 2 < 128; i++) {
+                    if (w[i] == L'&') { dst[j++] = L'&'; dst[j++] = L'&'; }
+                    else if (w[i] >= L' ') dst[j++] = w[i];
+                }
+                dst[j] = 0;
+                if (j > 0) g_tray_game_count++;
+                free(w);
+            }
+        }
+        at = end + 1;
+    }
+}
+
+// Index of the quick-launch game chosen from the tray menu since the last call, or -1.
+int32_t vapor_tray_game(void) {
+    int32_t picked = g_tray_game_picked;
+    g_tray_game_picked = -1;
+    return picked;
+}
+
 static void tray_menu(HWND h) {
     HMENU m = CreatePopupMenu();
     if (!m) return;
     AppendMenuW(m, MF_STRING, TRAY_OPEN, L"Open Vapor");
+    if (g_tray_game_count > 0) {
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+        for (uint32_t i = 0; i < g_tray_game_count; i++) {
+            wchar_t label[160];
+            swprintf_s(label, 160, L"Play %s", g_tray_games[i]);
+            AppendMenuW(m, MF_STRING, TRAY_GAME_BASE + i, label);
+        }
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, TRAY_QUIT, L"Quit");
     SetMenuDefaultItem(m, TRAY_OPEN, FALSE);
     POINT p;
     GetCursorPos(&p);
     SetForegroundWindow(h); // so that clicking elsewhere closes the menu
-    g_tray_said |= (uint32_t)TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, h, NULL);
+    UINT cmd = (UINT)TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, h, NULL);
+    if (cmd >= TRAY_GAME_BASE && cmd < TRAY_GAME_BASE + g_tray_game_count) g_tray_game_picked = (int32_t)(cmd - TRAY_GAME_BASE);
+    else g_tray_said |= cmd;
     PostMessageW(h, WM_NULL, 0, 0);
     DestroyMenu(m);
 }
