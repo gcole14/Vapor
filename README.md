@@ -63,6 +63,7 @@ The Apps page shows what is in [`apps/apps.json`](apps/apps.json) on the `main` 
 - `installer`, the installer's file name in the newest release, where `{version}` stands for the version. The release's tag must look like `v1.2.3`.
 - `key`, what the program is called in Windows' list of installed programs. For Inno Setup it is the `AppId` followed by `_is1`.
 - `exe`, the program's file name in the folder it installs to
+- or, for a suggested app that links to its website instead of installing through Vapor, leave out `repo`, `owner`, `installer`, `key` and `exe`, and set `url` to its `https://` address.
 
 The installer must be made with Inno Setup and install without an administrator. Vapor runs it without questions and turns off all its optional tasks, such as starting with Windows. It only runs an installer that matches the size and SHA-256 that GitHub gives for it. Vapor doesn't update these programs, so each should do that itself.
 

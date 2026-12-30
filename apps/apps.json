@@ -29,6 +29,24 @@
       "installer": "RiffLobby-Setup-{version}.exe",
       "key": "{B6E0B0C4-6E0D-4B7C-9C53-5B0F1D7A2E94}_is1",
       "exe": "RiffLobby.exe"
+    },
+    {
+      "id": "switchblade",
+      "name": "Switchblade",
+      "about": "A fast, native launcher for apps, files, clipboard history and quick calculations. Made by Anomaly.",
+      "needs": "Windows 11 (x64)",
+      "owner": "anomalyco",
+      "repo": "switchblade",
+      "installer": "Switchblade-{version}-windows-x64-setup.exe",
+      "key": "{ED225D52-2EE4-4894-BD77-660D50F641D0}_is1",
+      "exe": "switchblade.exe"
+    },
+    {
+      "id": "hex-blood",
+      "name": "Blood Hex",
+      "about": "Local voice dictation rewritten in Blood: hold a key, speak and let go. Early beta from Anomaly.",
+      "needs": "Windows 10 or 11 (x64), portable zip download",
+      "url": "https://anoma.ly/hex/blood/"
     }
   ]
 }

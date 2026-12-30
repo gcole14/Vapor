@@ -1,5 +1,11 @@
 # What's new
 
+## 0.12.0
+
+- **Apps** now includes **Switchblade** (by Anomaly, installable directly from GitHub) and **Blood Hex** (by Anomaly, linking to its beta download page on `anoma.ly`), alongside **RiffLobby** (by 31Sec).
+- Added support for link-only suggested apps (`url`) in `apps/apps.json`, which show a **Visit website** button instead of **Install**.
+- Vapor now accepts app installers from `31Sec` and `anomalyco` on GitHub, and updated the **Apps** wording to cover programs from Vapor's maker and friends.
+
 ## 0.11.0
 
 - **Apps** is a new page with other Windows programs from the maker of Vapor. The first two are **Vampy**, a terminal, and **FastDeck**, for Elgato Stream Deck keys. They are optional: nothing is downloaded until you choose **Install**.

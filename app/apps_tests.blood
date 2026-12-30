@@ -33,7 +33,9 @@ test "the published list can be read" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("apps/apps.json")?
         let apps = read_apps(std.bytes.of_str(text))?
-        assert apps.len() == 3 && apps[0].name == "Vampy" && apps[1].name == "FastDeck" && apps[2].name == "RiffLobby"
+        assert apps.len() == 5 && apps[0].name == "Vampy" && apps[1].name == "FastDeck" && apps[2].name == "RiffLobby" && apps[3].name == "Switchblade" && apps[4].name == "Blood Hex"
+        assert !apps[3].link_only() && apps[3].owner == "anomalyco" && apps[3].page() == "https://github.com/anomalyco/switchblade"
+        assert apps[4].link_only() && apps[4].page() == "https://anoma.ly/hex/blood/"
         for a in apps { assert !a.about.is_empty() && std.sys.Fs.exists("apps/${a.id}.png")? }
     }
 }
@@ -69,11 +71,28 @@ test "programs only come from the accounts that Vapor knows" {
     for owner in ["", "someone", "31sec2", "31Sec/x", "../31Sec", "gcole14 "] {
         assert read_apps(std.bytes.of_str("{\"apps\":[{\"id\":\"a\",\"owner\":\"$owner\",$rest}]}"))?.is_empty()
     }
-    let apps = read_apps(std.bytes.of_str("{\"apps\":[{\"id\":\"a\",\"owner\":\"31Sec\",$rest},{\"id\":\"b\",$rest}]}"))?
-    assert apps.len() == 2 && apps[1].page() == "https://github.com/gcole14/R"
+    let apps = read_apps(std.bytes.of_str("{\"apps\":[{\"id\":\"a\",\"owner\":\"31Sec\",$rest},{\"id\":\"b\",\"owner\":\"anomalyco\",$rest},{\"id\":\"c\",$rest}]}"))?
+    assert apps.len() == 3 && apps[1].page() == "https://github.com/anomalyco/R" && apps[2].page() == "https://github.com/gcole14/R"
     assert apps[0].newest_url() == "https://api.github.com/repos/31Sec/R/releases/latest"
     let release = "{\"tag_name\":\"v1.2.3\",\"assets\":[{\"name\":\"a-1.2.3.exe\",\"size\":5,\"digest\":\"sha256:$APP_HASH\"}]}"
     assert app_file(std.bytes.of_str(release), apps[0])? == .Some(AppFile { url: "https://github.com/31Sec/R/releases/download/v1.2.3/a-1.2.3.exe", size: 5, sha256: APP_HASH.clone() })
+}
+
+test "link-only apps validate their website and cannot be installed" {
+    for bad in ["http://anoma.ly/hex/blood/", "javascript:alert(1)", "https://", "https://anoma.ly/with space"] {
+        assert read_apps(std.bytes.of_str("{\"apps\":[{\"id\":\"hex\",\"name\":\"Hex\",\"url\":\"$bad\"}]}"))?.is_empty()
+    }
+    let mixed = "{\"apps\":[{\"id\":\"hex\",\"name\":\"Hex\",\"url\":\"https://anoma.ly/hex/blood/\",\"repo\":\"hex\",\"installer\":\"h.exe\",\"key\":\"k\",\"exe\":\"h.exe\"}]}"
+    assert read_apps(std.bytes.of_str(mixed))?.is_empty()
+    let good = "{\"apps\":[{\"id\":\"hex-blood\",\"name\":\"Blood Hex\",\"url\":\"https://anoma.ly/hex/blood/\"}]}"
+    let apps = read_apps(std.bytes.of_str(good))?
+    assert apps.len() == 1 && apps[0].link_only() && apps[0].page() == "https://anoma.ly/hex/blood/"
+    assert apps_here(apps, [Program { key: "", dir: "C:\\P\\Hex", remove: "" }], { _ => true }).is_empty()
+    let s = State.new()
+    set_apps(mut s, move apps)
+    s.acts = []
+    update(mut s, .InstallApp { id: "hex-blood" })
+    assert s.setup == .Idle && s.acts.is_empty()
 }
 
 test "an app is downloaded, installed and announced" {

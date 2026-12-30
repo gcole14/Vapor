@@ -64,6 +64,10 @@ fn app_card(s: State, mut v: ui.View<Msg>, a: App, w: f32) {
 
 fn app_actions(s: State, mut v: ui.View<Msg>, a: App, w: f32) {
     v.row("do", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center }) { mut v =>
+        if a.link_only() {
+            btn_h(mut v, "site", I_LINK, "Visit website", .Primary, 40.0, .OpenPage { url: a.url.clone() })
+            return
+        }
         if s.setting_up() == a.id {
             let part: f32 = 0.0
             let note = "Asking GitHub…"
