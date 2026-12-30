@@ -116,7 +116,7 @@ fn general_section(s: State, mut v: ui.View<Msg>, w: f32) {
     rule(mut v, "l3")
     setting_row(mut v, "tray", "Minimize to system tray", "Keep Vapor running in the background when you close the window.", w) { mut v => toggle(mut v, "b", s.saved.tray, .Tray) }
     rule(mut v, "l4")
-    setting_row(mut v, "apps", "Apps page", "Show a page with other programs from the maker of Vapor.", w) { mut v => toggle(mut v, "b", s.saved.apps_page, .AppsPage) }
+    setting_row(mut v, "apps", "Apps page", "Show a page with other programs from the maker of Vapor and friends.", w) { mut v => toggle(mut v, "b", s.saved.apps_page, .AppsPage) }
     rule(mut v, "l5")
     setting_row(mut v, "overlay", "In-game overlay", "Steam's overlay already gives you friends and chat inside your games, so Vapor uses that one.", w) { mut v => btn(mut v, "b", I_LINK, "Overlay settings", .Plain, .SteamPage { path: "settings/ingame" }) }
 }

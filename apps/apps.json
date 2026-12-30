@@ -19,6 +19,16 @@
       "installer": "FastDeck-Setup.exe",
       "key": "{6B0E5F3A-2C1D-4E8B-9A57-FA57DEC00001}_is1",
       "exe": "fastdeck.exe"
+    },
+    {
+      "id": "rifflobby",
+      "name": "RiffLobby",
+      "about": "Run Claude Code, Codex and other AI coding agents side by side, with a workspace for each project. Made by 31Sec.",
+      "needs": "An AI coding agent, such as Claude Code or Codex",
+      "repo": "RiffLobby-releases",
+      "installer": "RiffLobby-Setup-{version}.exe",
+      "key": "{B6E0B0C4-6E0D-4B7C-9C53-5B0F1D7A2E94}_is1",
+      "exe": "RiffLobby.exe"
     }
   ]
 }

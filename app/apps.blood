@@ -1,13 +1,15 @@
-/// The Apps page: other programs from the maker of Vapor. `apps/apps.json` in Vapor's repository
-/// lists them, so one can be added without a new Vapor. The installers are on each program's own
+/// The Apps page: other programs from the maker of Vapor and friends. `apps/apps.json` in Vapor's
+/// repository lists them, so one can be added without a new Vapor. The installers are on each program's own
 /// releases page on GitHub. The programs update themselves, so Vapor only installs, opens and
 /// uninstalls them.
 namespace vapor
 
 /// The list and its icons.
 priv const APPS_FOLDER: str = "https://raw.githubusercontent.com/gcole14/Vapor/main/apps"
-/// Every program here is in this account, whatever the list says.
+/// The account a program is in when the list doesn't say.
 priv const MAKER: str = "gcole14"
+/// Programs only come from these accounts, whatever the list says.
+priv const MAKERS: [str; 2] = [MAKER, "31Sec"]
 /// Installs for this person only and without questions. The empty /TASKS turns off the extras that
 /// an installer would otherwise have offered, such as starting with Windows.
 pub const APP_ARGS: str = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /TASKS=\"\""
@@ -25,6 +27,8 @@ pub struct App {
     pub about: str = ""
     /// What the PC must have, such as "Windows 11", or "".
     pub needs: str = ""
+    /// The GitHub account it is in, one of `MAKERS`.
+    pub owner: str = MAKER
     pub repo: str
     /// The installer's file name. `{version}` stands for the version.
     pub installer: str
@@ -71,7 +75,7 @@ priv fn safe_name(text: str) -> bool {
 priv fn exe_name(text: str) -> bool { safe_name(text) && std.text.lower(text).ends_with(".exe") }
 
 priv fn App.sound(a: App) -> bool {
-    safe_name(a.id) && safe_name(a.repo) && exe_name(a.exe) && exe_name(a.file("1.0.0")) && !a.name.trim().is_empty() && a.name.len() <= 60 && !a.key.is_empty()
+    safe_name(a.id) && MAKERS.any({ m => m == a.owner }) && safe_name(a.repo) && exe_name(a.exe) && exe_name(a.file("1.0.0")) && !a.name.trim().is_empty() && a.name.len() <= 60 && !a.key.is_empty()
 }
 
 /// What the installer of a version is called.
@@ -85,7 +89,7 @@ pub fn read_apps(json: [u8]) -> Vec<App> fails { std.json.Bad } {
     while list.next_elem()? is .Some(j) {
         let a = App {
             id: j.str_or("id", "")?, name: j.str_or("name", "")?, about: j.str_or("about", "")?, needs: j.str_or("needs", "")?
-            repo: j.str_or("repo", "")?, installer: j.str_or("installer", "")?, key: j.str_or("key", "")?, exe: j.str_or("exe", "")?
+            owner: j.str_or("owner", MAKER)?, repo: j.str_or("repo", "")?, installer: j.str_or("installer", "")?, key: j.str_or("key", "")?, exe: j.str_or("exe", "")?
         }
         if out.len() < MOST_APPS && a.sound() && !out.any({ x => x.id == a.id }) { out.push(move a) }
     }
@@ -96,9 +100,9 @@ pub fn apps_url() -> str { "$APPS_FOLDER/apps.json" }
 
 pub fn App.icon(a: App) -> str { "$APPS_FOLDER/${a.id}.png" }
 
-pub fn App.page(a: App) -> str { "https://github.com/$MAKER/${a.repo}" }
+pub fn App.page(a: App) -> str { "https://github.com/${a.owner}/${a.repo}" }
 
-pub fn App.newest_url(a: App) -> str { "https://api.github.com/repos/$MAKER/${a.repo}/releases/latest" }
+pub fn App.newest_url(a: App) -> str { "https://api.github.com/repos/${a.owner}/${a.repo}/releases/latest" }
 
 /// Finds the installer in GitHub's description of a release. GitHub works out the checksum itself.
 /// The address is made here, so the reply can't send Vapor anywhere else.

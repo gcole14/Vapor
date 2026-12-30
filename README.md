@@ -19,7 +19,7 @@ Vapor looks for a new version every two minutes. When there is one, **Update and
 - **Discover:** browse, search and read Steam store pages. Buying and installing happen in the Steam app.
 - **News:** patch notes and news for your games, sales at the launchers, Epic's free games, discounts on your Steam wishlist, popular games on sale and new releases. Vapor follows the games you played last, plus League of Legends and Deadlock. Change that in **Settings › News**.
 - **Downloads:** Steam downloads in progress, pending game updates (Steam, Battle.net and Minecraft: Java Edition) you can start from Vapor, and recently completed updates.
-- **Apps:** install, open and uninstall other Windows programs from the maker of Vapor. They are optional, and you can turn the page off in **Settings › General**.
+- **Apps:** install, open and uninstall other Windows programs from the maker of Vapor and friends. They are optional, and you can turn the page off in **Settings › General**.
 - **Friends:** see who is playing what, join open lobbies and servers, and chat. The conversation is Steam's own web chat, shown inside Vapor.
 - **Storage:** point at the drive icon beside Settings to see the room left on each drive, and click any drive to view its largest games.
 - **Quick launch:** press **Ctrl+K** anywhere, type a name and press Enter to play, or right-click Vapor's system tray icon to launch recent and favourite games directly.
@@ -58,7 +58,8 @@ The Apps page shows what is in [`apps/apps.json`](apps/apps.json) on the `main` 
 
 - `id`, and a square picture called `apps/<id>.png`
 - `name`, `about`, and `needs` for what the PC must have, which may be left out
-- `repo`, the repository's name. It must be a public one in the same GitHub account as Vapor.
+- `repo`, the repository's name. It must be public.
+- `owner`, the GitHub account it is in, if that isn't `gcole14`. Vapor only accepts the accounts in `MAKERS` in [`app/apps.blood`](app/apps.blood), so a new one needs a new Vapor.
 - `installer`, the installer's file name in the newest release, where `{version}` stands for the version. The release's tag must look like `v1.2.3`.
 - `key`, what the program is called in Windows' list of installed programs. For Inno Setup it is the `AppId` followed by `_is1`.
 - `exe`, the program's file name in the folder it installs to

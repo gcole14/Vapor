@@ -33,7 +33,7 @@ test "the published list can be read" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("apps/apps.json")?
         let apps = read_apps(std.bytes.of_str(text))?
-        assert apps.len() == 2 && apps[0].name == "Vampy" && apps[1].name == "FastDeck"
+        assert apps.len() == 3 && apps[0].name == "Vampy" && apps[1].name == "FastDeck" && apps[2].name == "RiffLobby"
         for a in apps { assert !a.about.is_empty() && std.sys.Fs.exists("apps/${a.id}.png")? }
     }
 }
@@ -62,6 +62,18 @@ test "the installer comes from the maker's own releases, with GitHub's checksum"
     ] { assert app_file(std.bytes.of_str(release_json(tag, digest)), a)? is .None }
     assert app_file(std.bytes.of_str("{\"tag_name\":\"v0.0.3\",\"assets\":[]}"), a)? is .None
     assert app_file(std.bytes.of_str("{\"message\":\"Not Found\"}"), a)? is .None
+}
+
+test "programs only come from the accounts that Vapor knows" {
+    let rest = "\"name\":\"A\",\"key\":\"k\",\"repo\":\"R\",\"installer\":\"a-{version}.exe\",\"exe\":\"a.exe\""
+    for owner in ["", "someone", "31sec2", "31Sec/x", "../31Sec", "gcole14 "] {
+        assert read_apps(std.bytes.of_str("{\"apps\":[{\"id\":\"a\",\"owner\":\"$owner\",$rest}]}"))?.is_empty()
+    }
+    let apps = read_apps(std.bytes.of_str("{\"apps\":[{\"id\":\"a\",\"owner\":\"31Sec\",$rest},{\"id\":\"b\",$rest}]}"))?
+    assert apps.len() == 2 && apps[1].page() == "https://github.com/gcole14/R"
+    assert apps[0].newest_url() == "https://api.github.com/repos/31Sec/R/releases/latest"
+    let release = "{\"tag_name\":\"v1.2.3\",\"assets\":[{\"name\":\"a-1.2.3.exe\",\"size\":5,\"digest\":\"sha256:$APP_HASH\"}]}"
+    assert app_file(std.bytes.of_str(release), apps[0])? == .Some(AppFile { url: "https://github.com/31Sec/R/releases/download/v1.2.3/a-1.2.3.exe", size: 5, sha256: APP_HASH.clone() })
 }
 
 test "an app is downloaded, installed and announced" {

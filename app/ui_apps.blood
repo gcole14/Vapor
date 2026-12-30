@@ -1,4 +1,4 @@
-/// Apps: other programs from the maker of Vapor.
+/// Apps: other programs from the maker of Vapor and friends.
 namespace vapor
 
 priv const APP_GAP: f32 = 18.0
@@ -11,7 +11,7 @@ fn apps_page(s: State, mut v: ui.View<Msg>, full: f32) {
     v.col("body", ui.Box { gap: 20.0, pad: ui.Insets { left: SIDE, top: 28.0, right: SIDE, bottom: 0.0 } }) { mut v =>
         words(mut v, "t", "Apps", 42.0, DISPLAY, TEXT)
         v.row("why", ui.Box { max_w: 720.0 }) { mut v =>
-            prose(mut v, "t", "Other Windows programs from the maker of Vapor. They are optional, and nothing is downloaded until you choose Install.", 16.0, DIM)
+            prose(mut v, "t", "Other Windows programs from the maker of Vapor and friends. They are optional, and nothing is downloaded until you choose Install.", 16.0, DIM)
         }
         if s.apps.is_empty() {
             match s.apps_load {
