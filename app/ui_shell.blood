@@ -5,7 +5,7 @@ pub const BAR: f32 = 58.0
 /// The gap between a page and the window's sides.
 priv const SIDE: f32 = 40.0
 /// The pages have their names in the bar from this width on, and only icons below it.
-priv const NAMED: f32 = 1120.0
+priv const NAMED: f32 = 1270.0
 /// Room under a page for the launcher.
 priv const FOOT: f32 = 104.0
 
@@ -67,6 +67,7 @@ fn page_view(s: State, mut v: ui.View<Msg>, full: f32, tall: f32) {
             .Home => home_page(s, mut v, full, tall)
             .Library => library_page(s, mut v, full, tall)
             .Discover => discover_page(s, mut v, full)
+            .Apps => apps_page(s, mut v, full)
             .News => news_page(s, mut v, full)
             .Downloads => downloads_page(s, mut v, full)
             .Friends => {}
@@ -82,6 +83,7 @@ fn page_icon(p: Page) -> str {
         .Home => I_HOME
         .Library => I_LIBRARY
         .Discover => I_COMPASS
+        .Apps => I_APPS
         .News => I_NEWS
         .Downloads => I_DOWNLOAD
         .Friends => I_PEOPLE
@@ -91,10 +93,15 @@ fn page_icon(p: Page) -> str {
 
 fn nav_gap(full: f32) -> f32 { if full >= 1180.0 { 10.0 } else { 4.0 } }
 
+/// How wide a page's icon is without its name. In a narrow window they move closer together, to
+/// leave room for what is beside them.
+fn icon_w(full: f32) -> f32 { if full >= 900.0 { 52.0 } else { 44.0 } }
+
 /// How wide the pages' names are together.
-fn nav_width(mut v: ui.View<Msg>, full: f32) -> f32 {
-    let w = nav_gap(full) * (PAGES.len() - 1).to_f32()
-    for p in PAGES { w += if full >= NAMED { v.measure_text(p.label(), ui.Font.sized(15.0, MEDIUM)) + 54.0 } else { 52.0 } }
+fn nav_width(s: State, mut v: ui.View<Msg>, full: f32) -> f32 {
+    let pages = s.pages()
+    let w = nav_gap(full) * (pages.len() - 1).to_f32()
+    for p in pages { w += if full >= NAMED { v.measure_text(p.label(), ui.Font.sized(15.0, MEDIUM)) + 54.0 } else { icon_w(full) } }
     w
 }
 
@@ -114,11 +121,11 @@ fn update_button(s: State, mut v: ui.View<Msg>, long: bool) {
 
 fn top_bar(s: State, mut v: ui.View<Msg>, full: f32) {
     // The person's name only shows when it fits beside the pages' names.
-    let roomy = full >= 1180.0 && full / 2.0 - nav_width(mut v, full) / 2.0 >= 250.0 + account_word(s, mut v)
+    let roomy = full >= 1180.0 && full / 2.0 - nav_width(s, mut v, full) / 2.0 >= 250.0 + account_word(s, mut v)
     v.stack("bar", ui.Box { h: .Fixed(BAR) }) { mut v =>
         v.row("ends", ui.Box { h: .Fixed(BAR), align: .Center, pad: ui.Insets.xy(if roomy { SIDE - 6.0 } else { 18.0 }, 0.0) }) { mut v =>
             // The pages' names sit in the middle, so this is what is left beside the logo.
-            let beside = full / 2.0 - nav_width(mut v, full) / 2.0 - if roomy { SIDE + 26.0 } else { 50.0 }
+            let beside = full / 2.0 - nav_width(s, mut v, full) / 2.0 - if roomy { SIDE + 26.0 } else { 50.0 }
             let offer = s.update is .Some(_)
             v.row("brand", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
                 logo(s, mut v, 32.0)
@@ -134,9 +141,9 @@ fn top_bar(s: State, mut v: ui.View<Msg>, full: f32) {
             account(s, mut v, roomy)
         }
         v.row("mid", ui.Box { h: .Fixed(BAR), justify: .Center, gap: nav_gap(full) }) { mut v =>
-            for p in PAGES {
+            for p in s.pages() {
                 let badge = p == .News && news_waiting(s) || p == .Downloads && downloads_waiting(s) || p == .Friends && friends_waiting(s)
-                nav_item(mut v, p.label(), page_icon(p), if full >= NAMED { p.label() } else { "" }, s.page == p, badge, 0.0, .Go { page: p })
+                nav_item(mut v, p.label(), page_icon(p), if full >= NAMED { p.label() } else { "" }, s.page == p, badge, if full >= NAMED { 0.0 } else { icon_w(full) }, .Go { page: p })
             }
         }
     }
@@ -278,13 +285,15 @@ fn palette(s: State, mut v: ui.View<Msg>, full: f32) {
     })
     let st = bare_field(mut v, 15.0)
     let hits = palette_hits(s)
+    let apps = palette_apps(s)
     v.col("palette", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets.all(24.0), style: scrim }) { mut v =>
         v.on_click(.Back)
         v.col("panel", ui.Box { w: .Fixed(w), style: panel }) { mut v =>
             v.on_click(.CloseMenu)
             v.col("hits", ui.Box { gap: 2.0, pad: ui.Insets.all(10.0) }) { mut v =>
                 for n in 0..hits.len() { hit_row(s, mut v, n, s.games[hits[n]], w - 22.0) }
-                if hits.is_empty() {
+                for n in 0..apps.len() { app_hit(s, mut v, hits.len() + n, apps[n], w - 22.0) }
+                if hits.is_empty() && apps.is_empty() {
                     let words = if s.games.is_empty() { "Search the Steam store" } else { "Nothing in your library. Search the Steam store instead" }
                     menu_row(mut v, "store", I_COMPASS, words, "", true, w - 8.0, .PaletteGo { ix: 0 })
                 }

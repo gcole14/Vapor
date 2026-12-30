@@ -1,5 +1,12 @@
 # What's new
 
+## 0.11.0
+
+- **Apps** is a new page with other Windows programs from the maker of Vapor. The first two are **Vampy**, a terminal, and **FastDeck**, for Elgato Stream Deck keys. They are optional: nothing is downloaded until you choose **Install**.
+- Installed apps open and uninstall from the same page, and **Ctrl+K** finds them too. They stay out of your library, playtime and Mosaic.
+- To hide the page, turn off **Settings › General › Apps page**.
+- In narrower windows, the pages in the top bar show only their icons a little sooner than before.
+
 ## 0.10.1
 
 - **Boys Night** now automatically uses its bundled cover and backdrop artwork from its install folder. Custom artwork chosen in **Manage** still takes precedence, and clicking **Reset** restores the official default.

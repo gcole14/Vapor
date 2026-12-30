@@ -108,7 +108,8 @@ priv fn asset(a: std.json.Cursor, format: str, name: str) -> str fails { std.jso
 
 priv fn item(i: std.json.Cursor) -> Item fails { std.json.Bad } {
     let out = Item { id: i.u64_or("appid", 0)?, kind: i.u64_or("type", 0)?, name: unescape_html(i.str_or("name", "")?), free: i.bool_or("is_free", false)? }
-    if i.opt_field("content_descriptorids")? is .Some(list) {
+    if i.opt_field("content_descriptorids")? is .Some(found) {
+        let list = found
         while list.next_elem()? is .Some(d) {
             let n = d.as_u64()?
             if n == 3 || n == 4 { out.adult = true }
@@ -116,11 +117,15 @@ priv fn item(i: std.json.Cursor) -> Item fails { std.json.Bad } {
     }
     if i.opt_field("basic_info")? is .Some(b) {
         out.about = unescape_html(b.str_or("short_description", "")?)
-        if b.opt_field("developers")? is .Some(list) {
+        if b.opt_field("developers")? is .Some(found) {
+            let list = found
             if list.next_elem()? is .Some(first) { out.maker = unescape_html(first.str_or("name", "")?) }
         }
     }
-    if i.opt_field("tags")? is .Some(list) { while list.next_elem()? is .Some(t) { out.tags.push(t.u64_or("tagid", 0)?) } }
+    if i.opt_field("tags")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(t) { out.tags.push(t.u64_or("tagid", 0)?) }
+    }
     if i.opt_field("release")? is .Some(r) {
         out.released = r.u64_or("steam_release_date", 0)?
         out.coming = r.bool_or("is_coming_soon", false)?
@@ -138,7 +143,8 @@ priv fn item(i: std.json.Cursor) -> Item fails { std.json.Bad } {
         out.hero = asset(a, format, "library_hero")?
     }
     if i.opt_field("screenshots")? is .Some(s) {
-        if s.opt_field("all_ages_screenshots")? is .Some(list) {
+        if s.opt_field("all_ages_screenshots")? is .Some(found) {
+            let list = found
             while out.shots.len() < 12 && list.next_elem()? is .Some(shot) {
                 let file = shot.str_or("filename", "")?
                 if !file.is_empty() { out.shots.push("$ASSETS$file") }

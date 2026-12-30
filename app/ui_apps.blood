@@ -1,0 +1,106 @@
+/// Apps: other programs from the maker of Vapor.
+namespace vapor
+
+priv const APP_GAP: f32 = 18.0
+/// Two cards fit beside each other from this width on.
+priv const APP_PAIR: f32 = 940.0
+priv const APP_TALL: f32 = 218.0
+
+fn apps_page(s: State, mut v: ui.View<Msg>, full: f32) {
+    let w = full - SIDE * 2.0
+    v.col("body", ui.Box { gap: 20.0, pad: ui.Insets { left: SIDE, top: 28.0, right: SIDE, bottom: 0.0 } }) { mut v =>
+        words(mut v, "t", "Apps", 42.0, DISPLAY, TEXT)
+        v.row("why", ui.Box { max_w: 720.0 }) { mut v =>
+            prose(mut v, "t", "Other Windows programs from the maker of Vapor. They are optional, and nothing is downloaded until you choose Install.", 16.0, DIM)
+        }
+        if s.apps.is_empty() {
+            match s.apps_load {
+                .Failed { why } => {
+                    empty_state(mut v, "none", "The apps couldn't be loaded", why)
+                    btn(mut v, "again", I_REFRESH, "Try again", .Plain, .ReloadApps)
+                }
+                _ => words(mut v, "wait", "Loading…", 16.0, REGULAR, DIM)
+            }
+            return
+        }
+        let across: u64 = if w >= APP_PAIR { 2 } else { 1 }
+        let each = (w - APP_GAP * (across - 1).to_f32()) / across.to_f32()
+        let n: u64 = 0
+        while n < s.apps.len() {
+            v.row_ix(n, ui.Box { gap: APP_GAP }) { mut v => for i in n..std.num.min(n + across, s.apps.len()) { app_card(s, mut v, s.apps[i], each) } }
+            n += across
+        }
+    }
+}
+
+/// A program's picture: its icon from the list, or from the program itself, or a stand-in.
+fn app_icon(s: State, mut v: ui.View<Msg>, a: App, side: f32) {
+    let own = if s.app_here(a.id) is .Some(here) { icon_src(here.exe) } else { "" }
+    for src in [a.icon(), move own] {
+        if s.art.lookup_str(src) is .Some(.Ready { image, w: _, h: _, used: _ }) {
+            v.image("icon", ui.Size { w: side, h: side }, image)
+            return
+        }
+    }
+    let st = v.style(ui.Style { bg: .Some(tone(RAISED)), radius: side * 0.22 })
+    v.row("icon", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: st }) { mut v => sym(mut v, "i", I_APPS, side * 0.4, FAINT) }
+}
+
+fn app_card(s: State, mut v: ui.View<Msg>, a: App, w: f32) {
+    let st = card_style(mut v, 12.0, 22.0)
+    let inner = w - 46.0
+    let mid = inner - 88.0 - 22.0
+    v.row(a.id, ui.Box { w: .Fixed(w), h: .Fixed(APP_TALL), gap: 22.0, style: st }) { mut v =>
+        app_icon(s, mut v, a, 88.0)
+        v.col("words", ui.Box { w: .Fixed(mid), h: .Fill, gap: 7.0 }) { mut v =>
+            line(mut v, "name", a.name, mid, 23.0, BOLD, TEXT)
+            prose(mut v, "about", a.about, 15.0, DIM)
+            if !a.needs.is_empty() { line(mut v, "needs", "Needs: ${a.needs}", mid, 13.0, REGULAR, FAINT) }
+            v.spacer("push", .Fixed(1.0), .Fill)
+            app_actions(s, mut v, a, mid)
+        }
+    }
+}
+
+fn app_actions(s: State, mut v: ui.View<Msg>, a: App, w: f32) {
+    v.row("do", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center }) { mut v =>
+        if s.setting_up() == a.id {
+            let part: f32 = 0.0
+            let note = "Asking GitHub…"
+            if s.setup is .Fetching { id: _, size, got } {
+                part = got.to_f32() / std.num.max(size, 1).to_f32()
+                note = "${size_text(got)} of ${size_text(size)}"
+            }
+            if s.setup is .Running { id: _ } {
+                part = 1.0
+                note = "Installing…"
+            }
+            meter(mut v, "m", std.num.min(w - 170.0, 260.0), 8.0, part)
+            words(mut v, "p", note, 14.0, MEDIUM, DIM)
+            return
+        }
+        if s.app_here(a.id) is .Some(_) {
+            btn_h(mut v, "open", I_PLAY, "Open", .Primary, 40.0, .OpenApp { id: a.id.clone() })
+            btn_h(mut v, "remove", I_TRASH, "Uninstall", .Plain, 40.0, .RemoveApp { id: a.id.clone() })
+        } else {
+            btn_h(mut v, "install", I_DOWNLOAD, "Install", .Primary, 40.0, .InstallApp { id: a.id.clone() })
+        }
+        btn_h(mut v, "page", I_LINK, "GitHub", .Quiet, 40.0, .OpenPage { url: a.page() })
+    }
+}
+
+/// A program among the launcher's results.
+fn app_hit(s: State, mut v: ui.View<Msg>, n: u64, a: App, w: f32) {
+    let on = n == s.palette_at
+    let st = v.style(ui.Style { bg: .Some(fade(PICKED, if on { 1.0 } else { 0.0 })), hover_bg: .Some(tone(PICKED)), radius: 9.0, pad: ui.Insets.xy(10.0, 0.0) })
+    v.row_ix(n, ui.Box { w: .Fixed(w), h: .Fixed(54.0), gap: 14.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.PaletteGo { ix: n })
+        v.row("pic", ui.Box { w: .Fixed(66.0), justify: .Center }) { mut v => app_icon(s, mut v, a, 38.0) }
+        v.col("words", ui.Box { w: .Fixed(w - 262.0), gap: 3.0 }) { mut v =>
+            line(mut v, "name", a.name, w - 262.0, 15.0, SEMI, TEXT)
+            words(mut v, "from", "App", 13.0, REGULAR, FAINT)
+        }
+        v.space()
+        if on { key_cap(mut v, "enter", "Enter to open") }
+    }
+}

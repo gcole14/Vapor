@@ -1,0 +1,24 @@
+{
+  "apps": [
+    {
+      "id": "vampy",
+      "name": "Vampy",
+      "about": "A terminal with tabs, split panes, find and a command palette, built on the core of Ghostty.",
+      "needs": "Windows 11 and a processor with AVX2",
+      "repo": "Vampy",
+      "installer": "Vampy-Setup-{version}.exe",
+      "key": "{7A9B4C2E-6F31-4D8A-B5E2-9C1F0A8D3E4B}_is1",
+      "exe": "vampy.exe"
+    },
+    {
+      "id": "fastdeck",
+      "name": "FastDeck",
+      "about": "A small, fast app for Elgato Stream Deck keys, with live widgets, folders and an importer for your Elgato profiles.",
+      "needs": "An Elgato Stream Deck",
+      "repo": "FastDeck",
+      "installer": "FastDeck-Setup.exe",
+      "key": "{6B0E5F3A-2C1D-4E8B-9A57-FA57DEC00001}_is1",
+      "exe": "fastdeck.exe"
+    }
+  ]
+}

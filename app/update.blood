@@ -51,9 +51,14 @@ pub fn newer(a: str, b: str) -> bool {
 pub fn read_release(json: [u8]) -> Option<Release> fails { std.json.Bad } {
     let c = std.json.Cursor.new(json)
     let r = Release { version: c.str_or("version", "")?, size: c.u64_or("size", 0)?, sha256: c.str_or("sha256", "")? }
-    if version_parts(r.version) is .None || r.size == 0 || r.sha256.len() != 64 { return .None }
-    for b in std.bytes.of_str(r.sha256) { if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return .None } }
+    if version_parts(r.version) is .None || r.size == 0 || !is_sha256(r.sha256) { return .None }
     .Some(move r)
+}
+
+/// Whether `text` is a SHA-256 in lowercase hex.
+priv fn is_sha256(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return false } }
+    text.len() == 64
 }
 
 pub fn newest_url() -> str { "$RELEASES/latest/download/latest.json" }

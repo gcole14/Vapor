@@ -349,7 +349,10 @@ priv fn steam_events(json: [u8], t: Topic, app: u64, shop: bool) -> Vec<Story> f
         let clan = body.str_or("clanid", "")?
         let picture = if image.is_empty() { picture_in(text) } else { "$CLAN_ART$clan/$image" }
         let noted = false
-        if body.opt_field("tags")? is .Some(tags) { while tags.next_elem()? is .Some(tag) { if (tag.as_str() ?? "") == "patchnotes" { noted = true } } }
+        if body.opt_field("tags")? is .Some(found) {
+            let tags = found
+            while tags.next_elem()? is .Some(tag) { if (tag.as_str() ?? "") == "patchnotes" { noted = true } }
+        }
         let at = body.u64_or("posttime", 0)?
         let low = std.text.lower(lead)
         let what: StoryKind = if shop { if sale_title(title) || low.contains("discounts on") || low.contains("deals on") { .Sale } else { .News } }
@@ -366,7 +369,8 @@ priv fn steam_events(json: [u8], t: Topic, app: u64, shop: bool) -> Vec<Story> f
 
 pub fn wishlist_ids(json: [u8]) -> Vec<u64> fails { std.json.Bad } {
     let out: Vec<u64> = []
-    if std.json.Cursor.new(json).field("response")?.opt_field("items")? is .Some(list) {
+    if std.json.Cursor.new(json).field("response")?.opt_field("items")? is .Some(found) {
+        let list = found
         while list.next_elem()? is .Some(i) {
             let id = i.u64_or("appid", 0)?
             if id != 0 { out.push(id) }
@@ -383,10 +387,16 @@ priv fn epic_page(e: std.json.Cursor) -> str fails { std.json.Bad } {
     if slug.is_empty() || slug == "[]" {
         slug = ""
         if e.opt_field("catalogNs")? is .Some(ns) {
-            if ns.opt_field("mappings")? is .Some(list) { if list.next_elem()? is .Some(m) { slug = m.str_or("pageSlug", "")? } }
+            if ns.opt_field("mappings")? is .Some(found) {
+                let list = found
+                if list.next_elem()? is .Some(m) { slug = m.str_or("pageSlug", "")? }
+            }
         }
         if slug.is_empty() {
-            if e.opt_field("offerMappings")? is .Some(list) { if list.next_elem()? is .Some(m) { slug = m.str_or("pageSlug", "")? } }
+            if e.opt_field("offerMappings")? is .Some(found) {
+                let list = found
+                if list.next_elem()? is .Some(m) { slug = m.str_or("pageSlug", "")? }
+            }
         }
     }
     if slug.is_empty() { return "${EPIC}free-games" }
@@ -402,7 +412,8 @@ pub fn epic_free(json: [u8], now: u64) -> Vec<Story> fails { std.json.Bad } {
         let .Some(p) = e.opt_field("promotions")? else { continue }
         let title = tidy(e.str_or("title", "")?)
         let image = ""
-        if e.opt_field("keyImages")? is .Some(pics) {
+        if e.opt_field("keyImages")? is .Some(found) {
+            let pics = found
             while pics.next_elem()? is .Some(pic) {
                 let kind = pic.str_or("type", "")?
                 if kind == "OfferImageWide" || kind == "DieselStoreFrontWide" && image.is_empty() { image = smaller(pic.str_or("url", "")?) }

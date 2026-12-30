@@ -1,7 +1,7 @@
 /// Settings, in sections.
 namespace vapor
 
-pub const VERSION: str = "0.10.1"
+pub const VERSION: str = "0.11.0"
 
 fn section_icon(x: Section) -> str {
     match x {
@@ -108,7 +108,7 @@ fn general_section(s: State, mut v: ui.View<Msg>, w: f32) {
     rule(mut v, "l1")
     setting_row(mut v, "start", "Startup page", "Choose which page to open when Vapor starts.", w) { mut v =>
         chooser(s, mut v, "c", s.saved.start, .Startup, cw) { mut v =>
-            for p in PAGES { menu_row(mut v, p.label(), page_icon(p), p.label(), "", s.saved.start == p.label(), cw, .StartWith { page: p }) }
+            for p in s.pages() { menu_row(mut v, p.label(), page_icon(p), p.label(), "", s.saved.start == p.label(), cw, .StartWith { page: p }) }
         }
     }
     rule(mut v, "l2")
@@ -116,6 +116,8 @@ fn general_section(s: State, mut v: ui.View<Msg>, w: f32) {
     rule(mut v, "l3")
     setting_row(mut v, "tray", "Minimize to system tray", "Keep Vapor running in the background when you close the window.", w) { mut v => toggle(mut v, "b", s.saved.tray, .Tray) }
     rule(mut v, "l4")
+    setting_row(mut v, "apps", "Apps page", "Show a page with other programs from the maker of Vapor.", w) { mut v => toggle(mut v, "b", s.saved.apps_page, .AppsPage) }
+    rule(mut v, "l5")
     setting_row(mut v, "overlay", "In-game overlay", "Steam's overlay already gives you friends and chat inside your games, so Vapor uses that one.", w) { mut v => btn(mut v, "b", I_LINK, "Overlay settings", .Plain, .SteamPage { path: "settings/ingame" }) }
 }
 
@@ -207,7 +209,7 @@ fn privacy_section(s: State, mut v: ui.View<Msg>, w: f32) {
     rule(mut v, "l3")
     v.col("sent", ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, 20.0), max_w: 720.0 }) { mut v =>
         words(mut v, "t", "What leaves this PC", 18.0, SEMI, TEXT)
-        prose(mut v, "p", "Vapor asks Steam about the games it shows, so Steam sees which ones those are. Artwork for Riot games comes from Riot, for Minecraft from Microsoft, and for Star Citizen from Roberts Space Industries. When Battle.net or Minecraft: Java Edition games are installed, Vapor checks Blizzard and Mojang's public version lists for updates. For the News page it reads the public pages of the games you follow, and of Epic's giveaways. Epic's discounts come from CheapShark, a price comparison site. The Messages page shows Steam's own chat page, and Vapor doesn't read what is in it. Steam gets your Steam ID to look up your wishlist. Every few minutes Vapor asks GitHub whether there is a newer version. ${if s.saved.boys_night.is_empty() { "" } else { "When you play Boys Night, Vapor asks its server for the newest version. " }}Nothing is sent anywhere else.", 15.0, DIM)
+        prose(mut v, "p", "Vapor asks Steam about the games it shows, so Steam sees which ones those are. Artwork for Riot games comes from Riot, for Minecraft from Microsoft, and for Star Citizen from Roberts Space Industries. When Battle.net or Minecraft: Java Edition games are installed, Vapor checks Blizzard and Mojang's public version lists for updates. For the News page it reads the public pages of the games you follow, and of Epic's giveaways. Epic's discounts come from CheapShark, a price comparison site. The Messages page shows Steam's own chat page, and Vapor doesn't read what is in it. Steam gets your Steam ID to look up your wishlist. Every few minutes Vapor asks GitHub whether there is a newer version. The list on the Apps page and its installers come from GitHub too, and Vapor only asks for them when you open that page or choose Install. ${if s.saved.boys_night.is_empty() { "" } else { "When you play Boys Night, Vapor asks its server for the newest version. " }}Nothing is sent anywhere else.", 15.0, DIM)
     }
 }
 

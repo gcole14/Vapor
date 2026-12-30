@@ -1,0 +1,302 @@
+/// The Apps page: other programs from the maker of Vapor. `apps/apps.json` in Vapor's repository
+/// lists them, so one can be added without a new Vapor. The installers are on each program's own
+/// releases page on GitHub. The programs update themselves, so Vapor only installs, opens and
+/// uninstalls them.
+namespace vapor
+
+/// The list and its icons.
+priv const APPS_FOLDER: str = "https://raw.githubusercontent.com/gcole14/Vapor/main/apps"
+/// Every program here is in this account, whatever the list says.
+priv const MAKER: str = "gcole14"
+/// Installs for this person only and without questions. The empty /TASKS turns off the extras that
+/// an installer would otherwise have offered, such as starting with Windows.
+pub const APP_ARGS: str = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /TASKS=\"\""
+/// How long a list is good for, how soon to ask again after a failure, and how often to look for
+/// programs that came or went while the page is open. In seconds.
+priv const APPS_EVERY: u64 = 1800
+priv const APPS_AGAIN: u64 = 30
+priv const APPS_LOOK: u64 = 4
+priv const MOST_APPS: u64 = 40
+
+@derive(Eq, Show)
+pub struct App {
+    pub id: str
+    pub name: str
+    pub about: str = ""
+    /// What the PC must have, such as "Windows 11", or "".
+    pub needs: str = ""
+    pub repo: str
+    /// The installer's file name. `{version}` stands for the version.
+    pub installer: str
+    /// Its key in Windows' list of installed programs.
+    pub key: str
+    /// The program's file name in the folder it is installed in.
+    pub exe: str
+}
+
+/// A program from the list that is on this PC.
+@derive(Eq, Show)
+pub struct AppHere {
+    pub id: str
+    pub exe: str
+    pub remove: Launch = .Nothing
+}
+
+/// How far an Install has come. There is only one at a time.
+@derive(Eq, Show)
+pub enum Setup {
+    Idle
+    /// Asking GitHub for the newest release.
+    Asking { id: str }
+    Fetching { id: str, size: u64, got: u64 }
+    Running { id: str }
+}
+
+@derive(Eq, Show)
+pub struct AppFile {
+    pub url: str
+    pub size: u64
+    /// In lowercase hex.
+    pub sha256: str
+}
+
+// ---------------------------------------------------------------------------------- the list
+
+priv fn safe_name(text: str) -> bool {
+    if text.is_empty() || text.len() > 80 || text.starts_with(".") || text.contains("..") { return false }
+    for b in std.bytes.of_str(text) { if !plain_letter(b) && b != 45 && b != 46 && b != 95 { return false } }
+    true
+}
+
+priv fn exe_name(text: str) -> bool { safe_name(text) && std.text.lower(text).ends_with(".exe") }
+
+priv fn App.sound(a: App) -> bool {
+    safe_name(a.id) && safe_name(a.repo) && exe_name(a.exe) && exe_name(a.file("1.0.0")) && !a.name.trim().is_empty() && a.name.len() <= 60 && !a.key.is_empty()
+}
+
+/// What the installer of a version is called.
+priv fn App.file(a: App, version: str) -> str { a.installer.replace("{version}", version) }
+
+/// Reads the list. Leaves out what this Vapor can't make sense of, so that one bad line doesn't
+/// empty the page.
+pub fn read_apps(json: [u8]) -> Vec<App> fails { std.json.Bad } {
+    let out: Vec<App> = []
+    let list = std.json.Cursor.new(json).field("apps")?
+    while list.next_elem()? is .Some(j) {
+        let a = App {
+            id: j.str_or("id", "")?, name: j.str_or("name", "")?, about: j.str_or("about", "")?, needs: j.str_or("needs", "")?
+            repo: j.str_or("repo", "")?, installer: j.str_or("installer", "")?, key: j.str_or("key", "")?, exe: j.str_or("exe", "")?
+        }
+        if out.len() < MOST_APPS && a.sound() && !out.any({ x => x.id == a.id }) { out.push(move a) }
+    }
+    out
+}
+
+pub fn apps_url() -> str { "$APPS_FOLDER/apps.json" }
+
+pub fn App.icon(a: App) -> str { "$APPS_FOLDER/${a.id}.png" }
+
+pub fn App.page(a: App) -> str { "https://github.com/$MAKER/${a.repo}" }
+
+pub fn App.newest_url(a: App) -> str { "https://api.github.com/repos/$MAKER/${a.repo}/releases/latest" }
+
+/// Finds the installer in GitHub's description of a release. GitHub works out the checksum itself.
+/// The address is made here, so the reply can't send Vapor anywhere else.
+pub fn app_file(json: [u8], a: App) -> Option<AppFile> fails { std.json.Bad } {
+    let release = std.json.Cursor.new(json)
+    let tag = release.str_or("tag_name", "")?
+    if !tag.starts_with("v") || version_parts(tag[1..]) is .None { return .None }
+    let name = a.file(tag[1..])
+    let .Some(found) = release.opt_field("assets")? else { return .None }
+    let files = found
+    while files.next_elem()? is .Some(f) {
+        if f.str_or("name", "")? != name { continue }
+        let digest = f.str_or("digest", "")?
+        let size = f.u64_or("size", 0)?
+        if !digest.starts_with("sha256:") || !is_sha256(digest[7..]) || size == 0 { return .None }
+        return .Some(AppFile { url: "${a.page()}/releases/download/$tag/$name", size, sha256: digest[7..].clone() })
+    }
+    .None
+}
+
+/// Which of the programs Windows lists as installed. `there` says whether a file exists.
+@inline
+pub fn apps_here(apps: Vec<App>, programs: Vec<Program>, there: |str| -> bool) -> Vec<AppHere> {
+    let out: Vec<AppHere> = []
+    for a in apps {
+        for p in programs {
+            if p.key != a.key || out.any({ x => x.id == a.id }) { continue }
+            let dir = p.dir.replace("\\", "/")
+            while dir.ends_with("/") { dir = dir[..dir.len() - 1].clone() }
+            let exe = "$dir/${a.exe}"
+            // Someone may have deleted the folder without uninstalling.
+            if there(exe) { out.push(AppHere { id: a.id.clone(), exe: move exe, remove: read_command(p.remove) }) }
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------------------------- state
+
+/// The pages in the bar.
+pub fn State.pages(s: State) -> Vec<Page> {
+    let out: Vec<Page> = []
+    for p in PAGES { if p != .Apps || s.saved.apps_page { out.push(p) } }
+    out
+}
+
+pub fn State.app(s: State, id: str) -> Option<App> {
+    for a in s.apps { if a.id == id { return .Some(a.clone()) } }
+    .None
+}
+
+pub fn State.app_here(s: State, id: str) -> Option<AppHere> {
+    for a in s.apps_here { if a.id == id { return .Some(a.clone()) } }
+    .None
+}
+
+/// Installed programs whose names have what was typed in the launcher, which offers them after the
+/// games.
+pub fn palette_apps(s: State) -> Vec<App> {
+    let want = std.text.lower(s.palette_find.trim())
+    let out: Vec<App> = []
+    if want.is_empty() || !s.saved.apps_page { return out }
+    for a in s.apps { if std.text.lower(a.name).contains(want) && s.app_here(a.id) is .Some(_) { out.push(a.clone()) } }
+    out.truncate(3)
+    out
+}
+
+/// The program being installed, or "".
+pub fn State.setting_up(s: State) -> str {
+    match s.setup {
+        .Idle => ""
+        .Asking { id } => id.clone()
+        .Fetching { id, size: _, got: _ } => id.clone()
+        .Running { id } => id.clone()
+    }
+}
+
+/// Asks for the list, unless it is still fresh. Nothing is asked before the page is opened.
+pub fn load_apps(mut s: State) {
+    if s.now < s.apps_at { return }
+    s.apps_at = s.now + APPS_EVERY
+    if s.apps.is_empty() { s.apps_load = .Busy }
+    fetch(mut s, .Apps, apps_url(), "")
+}
+
+/// Takes the list, from GitHub or from the copy that was kept.
+pub fn set_apps(mut s: State, move apps: Vec<App>) {
+    s.apps = move apps
+    s.apps_load = .Ready
+    s.acts.push(.LookApps)
+}
+
+pub fn apps_reply(mut s: State, ok: bool, body: Vec<u8>) {
+    let apps: Vec<App> = if ok { read_apps(body.view_of()) catch { std.json.Bad { .. } => [] } } else { [] }
+    if apps.is_empty() {
+        s.apps_at = s.now + APPS_AGAIN
+        // The list from last time is more use than an error.
+        if s.apps.is_empty() { s.apps_load = .Failed { why: "GitHub didn't send the list. Check your connection." } }
+        return
+    }
+    set_apps(mut s, move apps)
+    s.acts.push(.KeepApps { text: std.text.from_utf8_lossy(body.view_of()) })
+}
+
+/// Looks for programs that came or went while the page is open.
+pub fn tend_apps(mut s: State) {
+    if s.page != .Apps || s.hidden || s.now < s.apps_look { return }
+    s.apps_look = s.now + APPS_LOOK
+    s.acts.push(.LookApps)
+}
+
+pub fn install_app(mut s: State, id: str) {
+    let .Some(a) = s.app(id) else { return }
+    if s.setup != .Idle {
+        let busy = s.setting_up()
+        if busy != id { if s.app(busy) is .Some(other) { say(mut s, "Vapor is still installing ${other.name}. Try again in a moment.") } }
+        return
+    }
+    s.setup = .Asking { id: id.clone() }
+    let url = a.newest_url()
+    fetch(mut s, .AppFile { id: id.clone() }, move url, "")
+}
+
+/// Takes what GitHub said about the newest release.
+pub fn app_answer(mut s: State, id: str, ok: bool, body: Vec<u8>) {
+    if s.setup != (Setup.Asking { id: id.clone() }) { return }
+    let .Some(a) = s.app(id) else {
+        s.setup = .Idle
+        return
+    }
+    let found: Option<AppFile> = if ok { app_file(body.view_of(), a) catch { std.json.Bad { .. } => .None } } else { .None }
+    let .Some(file) = found else {
+        s.setup = .Idle
+        say(mut s, "GitHub didn't give Vapor an installer for ${a.name}. Try again later.")
+        return
+    }
+    s.setup = .Fetching { id: id.clone(), size: file.size, got: 0 }
+    s.acts.push(.GetApp { url: file.url.clone(), sha256: file.sha256.clone(), size: file.size })
+}
+
+/// Takes how the download is doing, as `vapor_update_state` tells it.
+pub fn app_moved(mut s: State, state: i32, got: u64) {
+    let .Fetching { id, size, got: _ } = s.setup.clone() else { return }
+    if state == 1 { s.setup = .Fetching { id: id.clone(), size, got } }
+    if state == 2 {
+        s.setup = .Running { id: id.clone() }
+        s.acts.push(.InstallApp)
+    }
+    if state == 3 { app_failed(mut s) }
+}
+
+/// The installer didn't arrive as it should, or Windows wouldn't start it. It never ran.
+pub fn app_failed(mut s: State) {
+    let name = if s.app(s.setting_up()) is .Some(a) { a.name.clone() } else { "The app" }
+    s.setup = .Idle
+    s.acts.push(.DropApp)
+    say(mut s, "$name didn't download properly. Try again later.")
+}
+
+/// The installer has ended.
+pub fn app_exited(mut s: State, code: u32) {
+    let .Running { id } = s.setup.clone() else { return }
+    s.setup = .Idle
+    s.acts.push(.DropApp)
+    s.acts.push(.LookApps)
+    s.disks_at = 0
+    let .Some(a) = s.app(id) else { return }
+    if code == 0 {
+        s.acts.push(.Notify { text: "${a.name} is installed" })
+        return
+    }
+    // The installers don't say why, but this is the usual reason. Its card says what it needs.
+    s.acts.push(.Notify { text: "${a.name} wasn't installed. If it is already open, close it and try again." })
+}
+
+pub fn open_app(mut s: State, id: str) {
+    let .Some(a) = s.app(id) else { return }
+    let .Some(here) = s.app_here(id) else { return }
+    s.acts.push(.RunApp { path: here.exe.clone(), args: "" })
+    say(mut s, "Opening ${a.name}")
+}
+
+/// Opens the program's own uninstaller, which asks first.
+pub fn remove_app(mut s: State, id: str) {
+    let .Some(a) = s.app(id) else { return }
+    let .Some(here) = s.app_here(id) else { return }
+    if here.remove is .Exe { path, args } {
+        s.acts.push(.RunApp { path: path.clone(), args: args.clone() })
+        say(mut s, "Opening the uninstaller for ${a.name}")
+    } else {
+        s.acts.push(.Open { uri: WINDOWS_APPS.clone() })
+        say(mut s, "Opening Windows Settings. Uninstall ${a.name} there.")
+    }
+}
+
+/// Shows or hides the page.
+pub fn flip_apps_page(mut s: State) {
+    s.saved.apps_page = !s.saved.apps_page
+    if !s.saved.apps_page && s.saved.start == Page.Apps.label() { s.saved.start = Page.Home.label() }
+    s.acts.push(.Save)
+}

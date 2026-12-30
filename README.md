@@ -19,6 +19,7 @@ Vapor looks for a new version every two minutes. When there is one, **Update and
 - **Discover:** browse, search and read Steam store pages. Buying and installing happen in the Steam app.
 - **News:** patch notes and news for your games, sales at the launchers, Epic's free games, discounts on your Steam wishlist, popular games on sale and new releases. Vapor follows the games you played last, plus League of Legends and Deadlock. Change that in **Settings › News**.
 - **Downloads:** Steam downloads in progress, pending game updates (Steam, Battle.net and Minecraft: Java Edition) you can start from Vapor, and recently completed updates.
+- **Apps:** install, open and uninstall other Windows programs from the maker of Vapor. They are optional, and you can turn the page off in **Settings › General**.
 - **Friends:** see who is playing what, join open lobbies and servers, and chat. The conversation is Steam's own web chat, shown inside Vapor.
 - **Storage:** point at the drive icon beside Settings to see the room left on each drive, and click any drive to view its largest games.
 - **Quick launch:** press **Ctrl+K** anywhere, type a name and press Enter to play, or right-click Vapor's system tray icon to launch recent and favourite games directly.
@@ -29,7 +30,7 @@ Vapor can also start with Windows, stay in the system tray when you close it, an
 
 You need Windows 10 or 11 (x64) and:
 
-- Blood 0.0.19
+- Blood 0.0.27
 - LLVM 21.1.8 (`clang`, `lld-link`)
 - Visual Studio Build Tools 2022 with the C++ tools and a Windows SDK
 
@@ -50,6 +51,19 @@ Close Vapor before you build, because Windows won't replace a program that is ru
 Copies of Vapor that are open offer the update within minutes. Without `-Publish` the script only makes the files, in `dist`. It needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) and, to publish, the `gh` command signed in to GitHub.
 
 Each release carries `latest.json`, which gives the version and the installer's size and SHA-256. Vapor only runs an installer that matches them.
+
+## Add an app
+
+The Apps page shows what is in [`apps/apps.json`](apps/apps.json) on the `main` branch, so adding a program there reaches everyone without a new Vapor. It needs:
+
+- `id`, and a square picture called `apps/<id>.png`
+- `name`, `about`, and `needs` for what the PC must have, which may be left out
+- `repo`, the repository's name. It must be a public one in the same GitHub account as Vapor.
+- `installer`, the installer's file name in the newest release, where `{version}` stands for the version. The release's tag must look like `v1.2.3`.
+- `key`, what the program is called in Windows' list of installed programs. For Inno Setup it is the `AppId` followed by `_is1`.
+- `exe`, the program's file name in the folder it installs to
+
+The installer must be made with Inno Setup and install without an administrator. Vapor runs it without questions and turns off all its optional tasks, such as starting with Windows. It only runs an installer that matches the size and SHA-256 that GitHub gives for it. Vapor doesn't update these programs, so each should do that itself.
 
 ## Connect Steam
 

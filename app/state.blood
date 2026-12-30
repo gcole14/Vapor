@@ -5,15 +5,17 @@
 namespace vapor
 
 @derive(Copy, Eq, Show)
-pub enum Page { Home, Library, Discover, News, Downloads, Friends, Settings }
+pub enum Page { Home, Library, Discover, Apps, News, Downloads, Friends, Settings }
 
-pub const PAGES: [Page; 6] = [Page.Home, Page.Library, Page.Discover, Page.News, Page.Downloads, Page.Friends]
+/// The pages in the bar. `State.pages` leaves out the one that can be turned off.
+pub const PAGES: [Page; 7] = [Page.Home, Page.Library, Page.Discover, Page.Apps, Page.News, Page.Downloads, Page.Friends]
 
 pub fn Page.label(p: Page) -> str {
     match p {
         .Home => "Home"
         .Library => "Library"
         .Discover => "Discover"
+        .Apps => "Apps"
         .News => "News"
         .Downloads => "Downloads"
         .Friends => "Friends"
@@ -207,6 +209,13 @@ pub enum Msg {
     OpenInSteam { id: u64 }
     KeepOffer { id: u64 }
     ReloadStore
+    // Apps
+    InstallApp { id: str }
+    OpenApp { id: str }
+    RemoveApp { id: str }
+    ReloadApps
+    /// Shows or hides the Apps page.
+    AppsPage
     // News
     ShowNews { tab: NewsTab }
     MoreNews
@@ -269,6 +278,16 @@ pub enum Act {
     GetNight { url: str, sha256: str, size: u64 }
     InstallNight { args: str }
     DropNight
+    /// Sees which programs on the Apps page are installed.
+    LookApps
+    /// Keeps the list of programs for the next start.
+    KeepApps { text: str }
+    /// Downloads, runs and deletes the installer of a program on the Apps page.
+    GetApp { url: str, sha256: str, size: u64 }
+    InstallApp
+    DropApp
+    /// Starts a program that isn't a game, so nothing keeps its time.
+    RunApp { path: str, args: str }
 }
 
 /// Why a request was made, so its reply can be filed.
@@ -299,6 +318,10 @@ pub enum Job {
     Version { key: str }
     /// The newest Boys Night.
     Night
+    /// The list for the Apps page.
+    Apps
+    /// The newest release of a program on it.
+    AppFile { id: str }
 }
 
 @derive(Eq, Show)
@@ -399,6 +422,8 @@ pub struct Saved {
     pub news_seen: u64 = 0
     /// The address of the Boys Night server, or "". It is private, so it is never shown or sent on.
     pub boys_night: str = ""
+    /// Whether there is an Apps page.
+    pub apps_page: bool = true
 }
 
 pub struct State {
@@ -558,6 +583,15 @@ pub struct State {
     pub night_have: str = ""
     pub night_draft: str = ""
 
+    /// The programs on the Apps page, and the ones among them that are installed.
+    pub apps: Vec<App> = []
+    pub apps_here: Vec<AppHere> = []
+    pub apps_load: Load = .Idle
+    /// When to ask for the list again, and when to look for installed ones again.
+    pub apps_at: u64 = 0
+    pub apps_look: u64 = 0
+    pub setup: Setup = .Idle
+
     pub note: str = ""
     pub note_until: u64 = 0
 }
@@ -589,7 +623,7 @@ pub fn State.signed_in(s: State) -> bool { is_steam_id(s.saved.steam_id) }
 pub fn State.has_key(s: State) -> bool { is_api_key(s.key) }
 
 /// True while something may finish soon, so the main loop should look often.
-pub fn State.busy(s: State) -> bool { !s.jobs.is_empty() || !s.raw.is_empty() || s.auth != .Off || s.updating != .No || s.night != .Idle || s.chat == .Loading && s.page == .Friends || s.items_due && s.now >= s.items_again }
+pub fn State.busy(s: State) -> bool { !s.jobs.is_empty() || !s.raw.is_empty() || s.auth != .Off || s.updating != .No || s.night != .Idle || s.setup != .Idle || s.chat == .Loading && s.page == .Friends || s.items_due && s.now >= s.items_again }
 
 /// The time on the wall, as seconds.
 pub fn State.wall(s: State, at: u64) -> u64 { if at == 0 { 0 } else { (std.num.max(at.to_i64() + s.zone, 1)).to_u64() } }
@@ -1510,6 +1544,10 @@ priv fn go(mut s: State, page: Page) {
         if s.shelves_load is .Idle || s.shelves_load is .Failed(_) { load_shelves(mut s) }
     }
     if page == .Downloads { s.looked_at = 0 }
+    if page == .Apps {
+        s.apps_look = s.now
+        load_apps(mut s)
+    }
     if page == .News {
         s.news_shown = NEWS_ROWS
         s.saved.news_seen = s.now
@@ -1578,7 +1616,7 @@ pub fn update(mut s: State, move msg: Msg) {
             s.palette_at = 0
         }
         .PaletteMove { down } => {
-            let n = palette_hits(s).len()
+            let n = palette_hits(s).len() + palette_apps(s).len()
             if n > 0 { s.palette_at = if down { (s.palette_at + 1) % n } else { (s.palette_at + n - 1) % n } }
         }
         .PaletteGo { ix } => {
@@ -1587,6 +1625,10 @@ pub fn update(mut s: State, move msg: Msg) {
                 let key = s.games[hits[ix]].key.clone()
                 close_palette(mut s)
                 play(mut s, key)
+            } else if ix < hits.len() + palette_apps(s).len() {
+                let id = palette_apps(s)[ix - hits.len()].id.clone()
+                close_palette(mut s)
+                open_app(mut s, id)
             } else {
                 // Not in the library, so look in the store.
                 let text = s.palette_find.trim()
@@ -1821,6 +1863,14 @@ pub fn update(mut s: State, move msg: Msg) {
                 search_store(mut s, again)
             }
         }
+        .InstallApp { id } => install_app(mut s, id)
+        .OpenApp { id } => open_app(mut s, id)
+        .RemoveApp { id } => remove_app(mut s, id)
+        .ReloadApps => {
+            s.apps_at = 0
+            load_apps(mut s)
+        }
+        .AppsPage => flip_apps_page(mut s)
         .ShowNews { tab } => {
             s.news_tab = tab
             s.news_shown = NEWS_ROWS
@@ -1936,7 +1986,7 @@ pub fn chat_title(mut s: State, title: str) {
 pub fn start(mut s: State) {
     for by in SORTS { if by.label() == s.saved.sort { s.sort = by } }
     let page: Page = .Home
-    for p in PAGES { if p.label() == s.saved.start { page = p } }
+    for p in s.pages() { if p.label() == s.saved.start { page = p } }
     go(mut s, page)
     s.update_at = std.num.max(s.now, 1)
     // The library's own requests go first.
@@ -1953,6 +2003,7 @@ pub fn on_time(mut s: State, now: u64) {
     if s.update_at != 0 && now >= s.update_at { check_update(mut s, false) }
     if s.checks_at != 0 && now >= s.checks_at { check_versions(mut s) }
     tend_night_check(mut s)
+    tend_apps(mut s)
     tend_news(mut s)
     if !s.leaving.is_empty() && now >= s.leaving_at {
         // Someone who changed their mind in the launcher leaves nothing to wait for.
@@ -2133,6 +2184,8 @@ pub fn finish(mut s: State, id: u64, status: u32, move body: Vec<u8>) {
             let found: Option<Release> = if ok { read_release(body.view_of()) catch { std.json.Bad { .. } => .None } } else { .None }
             night_answer(mut s, found)
         }
+        .Apps => apps_reply(mut s, ok, body)
+        .AppFile { id: which } => app_answer(mut s, which, ok, body)
         // `news_reply` has filed these.
         .Press(_) | .Wishes | .Popular(_) | .Bargains(_) | .Prices(_) => {}
         .Version { key } => {

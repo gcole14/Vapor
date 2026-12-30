@@ -73,6 +73,7 @@ priv const I_COPY: str = "\u{E8C8}"
 priv const I_HIDE: str = "\u{ED1A}"
 priv const I_SHOW: str = "\u{E7B3}"
 priv const I_IMAGE: str = "\u{EB9F}"
+priv const I_APPS: str = "\u{ECAA}"
 /// Drawn by hand, because the font has no compass.
 priv const I_COMPASS: str = "compass"
 

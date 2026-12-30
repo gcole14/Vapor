@@ -1,0 +1,186 @@
+namespace vapor
+
+priv const APP_HASH: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+/// The list has the same shape as `apps/apps.json`.
+priv const APP_LIST: str = r#"{"apps":[
+ {"id":"vampy","name":"Vampy","about":"A terminal.","needs":"Windows 11","repo":"Vampy","installer":"Vampy-Setup-{version}.exe","key":"{V}_is1","exe":"vampy.exe","later":1},
+ {"id":"fastdeck","name":"FastDeck","repo":"FastDeck","installer":"FastDeck-Setup.exe","key":"{F}_is1","exe":"fastdeck.exe"}]}"#
+
+priv fn app_state() -> State {
+    let s = State.new()
+    s.now = 100
+    apps_reply(mut s, true, std.bytes.of_str(APP_LIST))
+    s.acts = []
+    s
+}
+
+/// GitHub's description of a Vampy release, with other files beside the installer.
+priv fn release_json(tag: str, digest: str) -> str {
+    let name = "Vampy-Setup-${if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }}.exe"
+    "{\"tag_name\":\"$tag\",\"assets\":[{\"name\":\"Vampy.zip\",\"size\":9,\"digest\":\"sha256:$APP_HASH\"},{\"name\":\"$name\",\"size\":1000,\"digest\":\"$digest\",\"browser_download_url\":\"https://elsewhere.invalid/x.exe\"}]}"
+}
+
+/// Presses Install on Vampy and gives GitHub's answer. Leaves only what came of the answer.
+priv fn install_reply(mut s: State, status: u32, body: str) {
+    update(mut s, .InstallApp { id: "vampy" })
+    s.acts = []
+    finish(mut s, s.next_job - 1, status, std.bytes.of_str(body))
+}
+
+priv fn vampy_here() -> AppHere { AppHere { id: "vampy", exe: "C:/P/Vampy/vampy.exe", remove: .Exe { path: "C:/P/Vampy/unins000.exe", args: "" } } }
+
+test "the published list can be read" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("apps/apps.json")?
+        let apps = read_apps(std.bytes.of_str(text))?
+        assert apps.len() == 2 && apps[0].name == "Vampy" && apps[1].name == "FastDeck"
+        for a in apps { assert !a.about.is_empty() && std.sys.Fs.exists("apps/${a.id}.png")? }
+    }
+}
+
+test "a bad line in the list is left out, and so is anything that could lead elsewhere" {
+    let good = "\"name\":\"A\",\"key\":\"k\""
+    for (id, repo, installer, exe) in [
+        ("", "R", "a.exe", "a.exe"), ("../x", "R", "a.exe", "a.exe"), ("a/b", "R", "a.exe", "a.exe"),
+        ("a", "", "a.exe", "a.exe"), ("a", "../other/R", "a.exe", "a.exe"), ("a", "R?x", "a.exe", "a.exe"), ("a", "..", "a.exe", "a.exe"),
+        ("a", "R", "a.zip", "a.exe"), ("a", "R", "../a.exe", "a.exe"), ("a", "R", "{other}.exe", "a.exe"),
+        ("a", "R", "a.exe", "a.bat"), ("a", "R", "a.exe", "../a.exe"), ("a", "R", "a.exe", "b\\\\a.exe"), ("a", "R", "a.exe", ""),
+    ] {
+        let json = "{\"apps\":[{\"id\":\"$id\",\"repo\":\"$repo\",\"installer\":\"$installer\",\"exe\":\"$exe\",$good},{\"id\":\"ok\",\"repo\":\"R\",\"installer\":\"a.exe\",\"exe\":\"a.exe\",$good}]}"
+        let apps = read_apps(std.bytes.of_str(json))?
+        assert apps.len() == 1 && apps[0].id == "ok"
+    }
+}
+
+test "the installer comes from the maker's own releases, with GitHub's checksum" {
+    let s = app_state()
+    let .Some(a) = s.app("vampy") else { fail std.Malformed { at: 0 } }
+    let file = app_file(std.bytes.of_str(release_json("v0.0.3", "sha256:$APP_HASH")), a)?
+    assert file == .Some(AppFile { url: "https://github.com/gcole14/Vampy/releases/download/v0.0.3/Vampy-Setup-0.0.3.exe", size: 1000, sha256: APP_HASH.clone() })
+    for (tag, digest) in [
+        ("0.0.3", "sha256:$APP_HASH"), ("v0.0", "sha256:$APP_HASH"), ("v0.0.3/../x", "sha256:$APP_HASH"), ("v0.0.3", ""), ("v0.0.3", APP_HASH.clone()), ("v0.0.3", "sha256:00"), ("v0.0.3", "sha512:$APP_HASH"),
+    ] { assert app_file(std.bytes.of_str(release_json(tag, digest)), a)? is .None }
+    assert app_file(std.bytes.of_str("{\"tag_name\":\"v0.0.3\",\"assets\":[]}"), a)? is .None
+    assert app_file(std.bytes.of_str("{\"message\":\"Not Found\"}"), a)? is .None
+}
+
+test "an app is downloaded, installed and announced" {
+    let s = app_state()
+    update(mut s, .InstallApp { id: "vampy" })
+    assert s.setup == (Setup.Asking { id: "vampy" }) && s.busy()
+    assert s.acts == [Act.Fetch { id: s.next_job - 1, url: "https://api.github.com/repos/gcole14/Vampy/releases/latest", body: "" }]
+    s.acts = []
+    finish(mut s, s.next_job - 1, 200, std.bytes.of_str(release_json("v0.0.3", "sha256:$APP_HASH")))
+    assert s.acts == [Act.GetApp { url: "https://github.com/gcole14/Vampy/releases/download/v0.0.3/Vampy-Setup-0.0.3.exe", sha256: APP_HASH.clone(), size: 1000 }]
+    s.acts = []
+    app_moved(mut s, 1, 400)
+    assert s.setup == (Setup.Fetching { id: "vampy", size: 1000, got: 400 }) && s.acts.is_empty()
+    app_moved(mut s, 2, 1000)
+    assert s.setup == (Setup.Running { id: "vampy" }) && s.acts == [Act.InstallApp]
+    s.acts = []
+    app_exited(mut s, 0)
+    assert s.setup == .Idle && s.acts == [Act.DropApp, Act.LookApps, Act.Notify { text: "Vampy is installed" }]
+}
+
+test "only one app installs at a time" {
+    let s = app_state()
+    update(mut s, .InstallApp { id: "vampy" })
+    s.acts = []
+    update(mut s, .InstallApp { id: "vampy" })
+    update(mut s, .InstallApp { id: "fastdeck" })
+    assert s.acts.is_empty() && s.setting_up() == "vampy" && s.note.contains("Vampy")
+}
+
+test "nothing runs when GitHub doesn't answer properly or the download is damaged" {
+    for (status, body) in [(0u32, ""), (403u32, "{\"message\":\"rate limit\"}"), (200u32, "not json"), (200u32, "{}")] {
+        let s = app_state()
+        install_reply(mut s, status, body)
+        assert s.setup == .Idle && s.acts.is_empty() && s.note.contains("Vampy")
+    }
+    let s = app_state()
+    install_reply(mut s, 200, release_json("v0.0.3", "sha256:$APP_HASH"))
+    s.acts = []
+    app_moved(mut s, 3, 10)
+    assert s.setup == .Idle && s.acts == [Act.DropApp] && s.note.contains("Vampy")
+}
+
+test "an installer that gives up is explained" {
+    let s = app_state()
+    install_reply(mut s, 200, release_json("v0.0.3", "sha256:$APP_HASH"))
+    app_moved(mut s, 2, 1000)
+    s.acts = []
+    app_exited(mut s, 1)
+    assert s.setup == .Idle && s.acts[2] == .Notify { text: "Vampy wasn't installed. If it is already open, close it and try again." }
+}
+
+test "installed apps are the ones Windows lists whose program is there" {
+    let s = app_state()
+    let programs: Vec<Program> = [
+        Program { key: "{V}_is1", dir: "C:\\P\\Vampy\\", remove: "\"C:\\P\\Vampy\\unins000.exe\"" }
+        Program { key: "{V}_is1", dir: "D:\\Vampy", remove: "" }
+        Program { key: "{F}_is1", dir: "C:\\P\\FastDeck\\", remove: "" }
+        Program { key: "Other", dir: "C:\\P\\Vampy", remove: "" }
+    ]
+    assert apps_here(s.apps, programs, { path => path != "C:/P/FastDeck/fastdeck.exe" }) == [vampy_here()]
+}
+
+test "apps open and uninstall, and don't touch a game's play session" {
+    let s = app_state()
+    update(mut s, .OpenApp { id: "vampy" })
+    update(mut s, .RemoveApp { id: "vampy" })
+    assert s.acts.is_empty()
+    s.apps_here = [vampy_here()]
+    update(mut s, .OpenApp { id: "vampy" })
+    update(mut s, .RemoveApp { id: "vampy" })
+    assert s.acts == [Act.RunApp { path: "C:/P/Vampy/vampy.exe", args: "" }, Act.RunApp { path: "C:/P/Vampy/unins000.exe", args: "" }]
+    assert s.session is .None && s.games.is_empty()
+}
+
+test "the launcher offers installed apps after the games" {
+    let s = app_state()
+    s.apps_here = [vampy_here()]
+    s.local = [Game { key: "custom:v", source: .Custom, id: "v", name: "Vampire Game", launch: .Exe { path: "C:/v.exe", args: "" } }]
+    rebuild(mut s)
+    update(mut s, .Palette)
+    assert palette_apps(s).is_empty()
+    update(mut s, .PaletteFind { text: "vamp" })
+    assert palette_hits(s).len() == 1 && palette_apps(s).len() == 1
+    update(mut s, .PaletteMove { down: false })
+    assert s.palette_at == 1
+    update(mut s, .PaletteGo { ix: 1 })
+    assert !s.palette && s.acts == [Act.RunApp { path: "C:/P/Vampy/vampy.exe", args: "" }]
+    // One that isn't installed is only on its page.
+    update(mut s, .PaletteFind { text: "fastdeck" })
+    assert palette_apps(s).is_empty()
+}
+
+test "the list is asked for when the page opens, and a failure keeps the old one" {
+    let s = State.new()
+    s.now = 100
+    on_time(mut s, 100)
+    assert !s.acts.any({ a => a is .Fetch { id: _, url, body: _ } && url == apps_url() })
+    update(mut s, .Go { page: .Apps })
+    assert s.apps_load == .Busy
+    finish(mut s, s.next_job - 1, 0, [])
+    assert s.apps_load is .Failed(_)
+    update(mut s, .ReloadApps)
+    s.acts = []
+    finish(mut s, s.next_job - 1, 200, std.bytes.of_str(APP_LIST))
+    assert s.apps.len() == 2 && s.apps_load == .Ready && s.acts == [Act.LookApps, Act.KeepApps { text: APP_LIST.clone() }]
+    apps_reply(mut s, false, [])
+    assert s.apps.len() == 2 && s.apps_load == .Ready
+}
+
+test "the Apps page can be turned off" {
+    let s = app_state()
+    s.apps_here = [vampy_here()]
+    s.saved.start = "Apps"
+    assert s.pages().len() == 7
+    update(mut s, .AppsPage)
+    assert s.pages().len() == 6 && !s.pages().contains(Page.Apps) && s.saved.start == "Home"
+    s.palette_find = "vampy"
+    assert palette_apps(s).is_empty()
+    s.saved.start = "Apps"
+    start(mut s)
+    assert s.page == .Home
+}

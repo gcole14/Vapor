@@ -151,7 +151,8 @@ pub fn owned_games(json: [u8]) -> Vec<Game> fails { std.json.Bad } {
     let out: Vec<Game> = []
     let reply = std.json.Cursor.new(json).field("response")?
     // Steam leaves `games` out when the profile's game details are private.
-    if reply.opt_field("games")? is .Some(list) {
+    if reply.opt_field("games")? is .Some(found) {
+        let list = found
         while list.next_elem()? is .Some(g) {
             let id = "${g.u64_or("appid", 0)?}"
             let name = g.str_or("name", "")?

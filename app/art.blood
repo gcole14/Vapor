@@ -109,6 +109,7 @@ pub fn wanted(s: State) -> Vec<Want> {
     if find_game(s, s.asking) is .Some(i) { want_wide(mut out, s, s.games[i]) }
     if s.palette {
         for ix in palette_hits(s) { want_wide(mut out, s, s.games[ix]) }
+        for a in palette_apps(s) { want_app(mut out, s, a) }
     }
     if find_game(s, s.open_game) is .Some(i) {
         want_game(mut out, s, s.games[i])
@@ -141,6 +142,7 @@ pub fn wanted(s: State) -> Vec<Want> {
             }
         }
         .Discover => want_store(mut out, s)
+        .Apps => for a in s.apps { want_app(mut out, s, a) }
         .News => want_news(mut out, s)
         .Downloads => {
             for d in s.all_downloads() { if find_game(s, d.key) is .Some(i) { want_wide(mut out, s, s.games[i]) } }
@@ -162,6 +164,13 @@ pub fn wanted(s: State) -> Vec<Want> {
         .Settings => {}
     }
     out
+}
+
+/// A program's icon from the list, or its own when that one can't be had.
+priv fn want_app(mut out: Vec<Want>, s: State, a: App) {
+    let src = a.icon()
+    want(mut out, src, .Small)
+    if s.art.lookup_str(src) is .Some(.Failed) { if s.app_here(a.id) is .Some(here) { want(mut out, icon_src(here.exe), .Small) } }
 }
 
 priv fn want_game(mut out: Vec<Want>, s: State, g: Game) {

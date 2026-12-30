@@ -1,6 +1,6 @@
 // Downloads an installer to a file, on its own thread, and checks that it is the one its release
-// describes. Nothing here runs it. Vapor's own update and Boys Night each have a slot, so they can
-// download at the same time without sharing anything.
+// describes. Nothing here runs it. Vapor's own update, Boys Night and the Apps page each have a
+// slot, so they can download at the same time without sharing anything.
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -12,10 +12,12 @@
 
 // Slot 0 is Vapor's own update from GitHub, which redirects its downloads. Slot 1 is Boys Night,
 // whose private server is asked directly: never through a proxy, and never sent anywhere else.
-enum { SLOTS = 2 };
+// Slot 2 is a program from the Apps page, from GitHub like Vapor's update.
+enum { SLOTS = 3 };
 static const struct { uint64_t most; bool direct; } RULES[SLOTS] = {
     { 200ull * 1024 * 1024, false },
     { 1024ull * 1024 * 1024, true },
+    { 512ull * 1024 * 1024, false },
 };
 
 enum { UPDATE_IDLE, UPDATE_WORKING, UPDATE_READY, UPDATE_FAILED };

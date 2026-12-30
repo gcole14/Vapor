@@ -58,6 +58,8 @@ pub fn find_places() -> Places needs { std.sys.Env, std.sys.Process, std.sys.Fs 
     // Left when Vapor closed during a download or an install.
     std.sys.Fs.remove("${night_path(places)}.part") ?? ()
     std.sys.Fs.remove(night_path(places)) ?? ()
+    std.sys.Fs.remove("${app_path(places)}.part") ?? ()
+    std.sys.Fs.remove(app_path(places)) ?? ()
     places
 }
 
@@ -94,6 +96,17 @@ pub fn load_settings(mut s: State, at: Places) needs { std.sys.Fs, HostSys } {
     let key = unseal(sealed.view_of())
     if is_api_key(key) { s.key = move key }
 }
+
+/// Reads the list of programs that was kept the last time, so that the page has something to show
+/// at once and the launcher knows them.
+pub fn load_kept_apps(mut s: State, at: Places) needs { std.sys.Fs } {
+    let text = read_file(kept_apps(at))
+    if text.is_empty() { return }
+    let apps: Vec<App> = read_apps(text.view_of()) catch { std.json.Bad { .. } => [] }
+    if !apps.is_empty() { set_apps(mut s, move apps) }
+}
+
+priv fn kept_apps(at: Places) -> str { "${at.home}/apps.json" }
 
 pub fn scan(mut s: State, at: Places) needs { std.sys.Fs, HostSys } {
     let root = registry(.CurrentUser, "Software\\Valve\\Steam", "SteamPath")
@@ -284,8 +297,22 @@ pub fn act(mut s: State, at: Places) needs { std.sys.Fs, std.sys.Random, HostSys
                 std.sys.Fs.remove(path) ?? ()
                 if HostSys.update_fetch(NIGHT_SLOT, std.bytes.of_str(url), std.bytes.of_str(path), std.bytes.of_str(sha256), size) == 0 { night_failed(mut s) }
             }
-            .InstallNight { args } => if HostSys.installer_start(std.bytes.of_str(night_path(at)), std.bytes.of_str(args)) == 0 { night_failed(mut s) }
+            .InstallNight { args } => if HostSys.installer_start(NIGHT_SLOT, std.bytes.of_str(night_path(at)), std.bytes.of_str(args)) == 0 { night_failed(mut s) }
             .DropNight => std.sys.Fs.remove(night_path(at)) ?? ()
+            .LookApps => {
+                let programs = installed_programs()
+                s.apps_here = apps_here(s.apps, programs, { path => std.sys.Fs.exists(path) ?? false })
+            }
+            .KeepApps { text } => std.sys.Fs.write_atomic(kept_apps(at), std.bytes.of_str(text)) ?? ()
+            .GetApp { url, sha256, size } => {
+                std.sys.Fs.make_dir_all("${at.home}/update") ?? ()
+                let path = app_path(at)
+                std.sys.Fs.remove(path) ?? ()
+                if HostSys.update_fetch(APP_SLOT, std.bytes.of_str(url), std.bytes.of_str(path), std.bytes.of_str(sha256), size) == 0 { app_failed(mut s) }
+            }
+            .InstallApp => if HostSys.installer_start(APP_SLOT, std.bytes.of_str(app_path(at)), std.bytes.of_str(APP_ARGS)) == 0 { app_failed(mut s) }
+            .DropApp => std.sys.Fs.remove(app_path(at)) ?? ()
+            .RunApp { path, args } => if HostSys.run(std.bytes.of_str(path), std.bytes.of_str(args)) == 0 { say(mut s, "Windows couldn't start that.") }
             .Listen => listen(mut s)
             .StopListening => HostSys.auth_stop()
             .Save => std.sys.Fs.write_atomic("${at.home}/settings.json", std.bytes.of_str(std.json.encode(s.saved))) catch { std.sys.IoError { .. } => {
@@ -326,9 +353,13 @@ priv fn installer_path(at: Places) -> str { "${at.home}/update/Vapor-Setup.exe" 
 
 priv fn night_path(at: Places) -> str { "${at.home}/update/BoysNight-Setup.exe" }
 
-/// Downloads in `host/vapor_update.c` that can go on at the same time.
+priv fn app_path(at: Places) -> str { "${at.home}/update/App-Setup.exe" }
+
+/// Downloads in `host/vapor_update.c`, and installers in `host/vapor_host.c`, that can go on at the
+/// same time.
 priv const VAPOR_SLOT: u32 = 0
 priv const NIGHT_SLOT: u32 = 1
+priv const APP_SLOT: u32 = 2
 
 /// Follows the download of Boys Night, and then its installer.
 pub fn tend_night(mut s: State) needs { HostSys } {
@@ -340,7 +371,21 @@ pub fn tend_night(mut s: State) needs { HostSys } {
     }
     if s.night is .Installing { size: _, first: _ } {
         let code: u32 = 0
-        if HostSys.installer_state(mut code) == 2 { night_exited(mut s, code) }
+        if HostSys.installer_state(NIGHT_SLOT, mut code) == 2 { night_exited(mut s, code) }
+    }
+}
+
+/// Follows the download of a program on the Apps page, and then its installer.
+pub fn tend_setup(mut s: State) needs { HostSys } {
+    if s.setup is .Fetching { id: _, size: _, got: _ } {
+        let got: u64 = 0
+        let state = HostSys.update_state(APP_SLOT, mut got)
+        app_moved(mut s, state, got)
+        return
+    }
+    if s.setup is .Running { id: _ } {
+        let code: u32 = 0
+        if HostSys.installer_state(APP_SLOT, mut code) == 2 { app_exited(mut s, code) }
     }
 }
 

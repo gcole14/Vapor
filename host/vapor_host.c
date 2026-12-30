@@ -573,32 +573,35 @@ int32_t vapor_dir_running(const uint8_t *dir, size_t len) {
     return found;
 }
 
-static HANDLE g_installer; // the one that is running
+// The installers that are running. Boys Night and the Apps page each have a slot, with the same
+// numbers as in vapor_update.c.
+enum { INSTALLERS = 3 };
+static HANDLE g_installer[INSTALLERS];
 
 // Starts an installer the same way, and keeps hold of it so that vapor_installer_state can tell how
-// it ended. One at a time. Returns 1 if it started.
-int32_t vapor_installer_start(const uint8_t *exe, size_t exe_len, const uint8_t *args, size_t args_len) {
-    if (g_installer) return 0;
+// it ended. One at a time in each slot. Returns 1 if it started.
+int32_t vapor_installer_start(uint32_t slot, const uint8_t *exe, size_t exe_len, const uint8_t *args, size_t args_len) {
+    if (slot >= INSTALLERS || g_installer[slot]) return 0;
     wchar_t *path = widen(exe, exe_len), *a = args_len ? widen(args, args_len) : NULL, dir[MAX_PATH];
     if ((a || !args_len) && program_there(path, dir)) {
         SHELLEXECUTEINFOW x = { .cbSize = sizeof x, .fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
                                 .lpVerb = L"open", .lpFile = path, .lpParameters = a, .lpDirectory = dir, .nShow = SW_SHOWNORMAL };
-        if (ShellExecuteExW(&x)) g_installer = x.hProcess;
+        if (ShellExecuteExW(&x)) g_installer[slot] = x.hProcess;
     }
     free(path);
     free(a);
-    return g_installer != NULL;
+    return g_installer[slot] != NULL;
 }
 
-// 0 no installer, 1 it is running, 2 it ended with `code`, which is said once.
-int32_t vapor_installer_state(uint32_t *code) {
+// How the one in `slot` is doing: 0 no installer, 1 it is running, 2 it ended with `code`, which is said once.
+int32_t vapor_installer_state(uint32_t slot, uint32_t *code) {
     *code = 0;
-    if (!g_installer) return 0;
-    if (WaitForSingleObject(g_installer, 0) == WAIT_TIMEOUT) return 1;
+    if (slot >= INSTALLERS || !g_installer[slot]) return 0;
+    if (WaitForSingleObject(g_installer[slot], 0) == WAIT_TIMEOUT) return 1;
     DWORD ended = 1;
-    if (!GetExitCodeProcess(g_installer, &ended)) ended = 1;
-    CloseHandle(g_installer);
-    g_installer = NULL;
+    if (!GetExitCodeProcess(g_installer[slot], &ended)) ended = 1;
+    CloseHandle(g_installer[slot]);
+    g_installer[slot] = NULL;
     *code = ended;
     return 2;
 }

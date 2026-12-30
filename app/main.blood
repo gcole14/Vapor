@@ -20,6 +20,7 @@ pub fn main() -> u8 {
         s.country = country()
         s.autostart = HostSys.autostart(-1) == 1
         load_settings(mut s, at)
+        load_kept_apps(mut s, at)
         // The scan looks on every drive.
         watch_disks(mut s)
         scan(mut s, at)
@@ -39,7 +40,7 @@ pub fn main() -> u8 {
         while r.next(mut s,
             { s, mut sh =>
                 sh.window_with(ui.app.MAIN, "Vapor", ui.app.WindowSpec {
-                    kind: .Standard { initial_size: ui.app.Size.new(1440.0, 880.0), min: .Some(ui.app.Size.new(760.0, 560.0)), close: .Ask, visible: !s.hidden }
+                    kind: .Standard { initial_size: ui.Size.new(1440.0, 880.0), min: .Some(ui.Size.new(760.0, 560.0)), close: .Ask, visible: !s.hidden }
                     capacity: 8192
                 })
                 sh.on_close(.CloseWindow)
@@ -75,6 +76,7 @@ pub fn main() -> u8 {
             tend_chat(mut s, mut titles)
             watch_disks(mut s)
             tend_night(mut s)
+            tend_setup(mut s)
             sync_tray_games(s, mut tray_keys)
             if dressed && !s.hidden && s.now >= win_at {
                 win_at = s.now + 5

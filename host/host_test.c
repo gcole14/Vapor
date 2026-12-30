@@ -80,8 +80,8 @@ static BOOL WINAPI fake_close(HINTERNET h) { (void)h; return TRUE; }
 #define WinHttpCloseHandle    fake_close
 #include "vapor_update.c"
 
-int32_t vapor_installer_start(const uint8_t *exe, size_t exe_len, const uint8_t *args, size_t args_len);
-int32_t vapor_installer_state(uint32_t *code);
+int32_t vapor_installer_start(uint32_t slot, const uint8_t *exe, size_t exe_len, const uint8_t *args, size_t args_len);
+int32_t vapor_installer_state(uint32_t slot, uint32_t *code);
 int32_t vapor_pid_alive(uint32_t pid);
 void    vapor_tray_games(const uint8_t *names, size_t len);
 int32_t vapor_tray_game(void);
@@ -169,8 +169,13 @@ int main(int argc, char **argv) {
 
     // Boys Night may be as large as 1 GB. Vapor's own limit is still 200 MB.
     CHECK(start(0, URL_V, vapor, sha_v, 200ull * 1024 * 1024 + 1) == 0);
-    CHECK(start(1, URL_G, game, sha_g, 1024ull * 1024 * 1024 + 1) == 0 && start(2, URL_G, game, sha_g, 5) == 0);
+    CHECK(start(1, URL_G, game, sha_g, 1024ull * 1024 * 1024 + 1) == 0 && start(3, URL_G, game, sha_g, 5) == 0);
     CHECK(start(1, URL_G, game, sha_g, 1024ull * 1024 * 1024) == 1 && wait_for(1, 2000000) == UPDATE_FAILED);
+
+    // The Apps page downloads from GitHub, the way Vapor's own update does.
+    CHECK(start(2, URL_V, vapor, sha_v, 512ull * 1024 * 1024 + 1) == 0);
+    CHECK(start(2, URL_V, vapor, sha_v, 1000000) == 1 && wait_for(2, 1000000) == UPDATE_READY && !g_was_direct[0] && !g_was_never[0]);
+    DeleteFileA(vapor);
 
     // An installer's exit code is told once, after it has ended.
     char me[MAX_PATH];
@@ -179,15 +184,28 @@ int main(int argc, char **argv) {
         char     args[16];
         uint32_t code = 99;
         sprintf_s(args, sizeof args, "/EXIT %u", want);
-        CHECK(vapor_installer_start((const uint8_t *)me, strlen(me), (const uint8_t *)args, strlen(args)) == 1);
-        CHECK(vapor_installer_start((const uint8_t *)me, strlen(me), (const uint8_t *)args, strlen(args)) == 0);
-        CHECK(vapor_installer_state(&code) == 1);
+        CHECK(vapor_installer_start(1, (const uint8_t *)me, strlen(me), (const uint8_t *)args, strlen(args)) == 1);
+        CHECK(vapor_installer_start(1, (const uint8_t *)me, strlen(me), (const uint8_t *)args, strlen(args)) == 0);
+        CHECK(vapor_installer_state(1, &code) == 1);
         int32_t state = 1;
-        for (int i = 0; i < 2000 && state == 1; i++) { Sleep(5); state = vapor_installer_state(&code); }
+        for (int i = 0; i < 2000 && state == 1; i++) { Sleep(5); state = vapor_installer_state(1, &code); }
         CHECK(state == 2 && code == want);
-        CHECK(vapor_installer_state(&code) == 0);
+        CHECK(vapor_installer_state(1, &code) == 0);
     }
-    CHECK(vapor_installer_start((const uint8_t *)game, strlen(game), NULL, 0) == 0);
+    CHECK(vapor_installer_start(1, (const uint8_t *)game, strlen(game), NULL, 0) == 0);
+
+    // Two installers at once keep their own ends.
+    uint32_t one = 99, two = 99;
+    CHECK(vapor_installer_start(1, (const uint8_t *)me, strlen(me), (const uint8_t *)"/EXIT 3", 7) == 1);
+    CHECK(vapor_installer_start(2, (const uint8_t *)me, strlen(me), (const uint8_t *)"/EXIT 4", 7) == 1);
+    CHECK(vapor_installer_start(3, (const uint8_t *)me, strlen(me), (const uint8_t *)"/EXIT 5", 7) == 0);
+    int32_t first = 1, second = 1;
+    for (int i = 0; i < 2000 && (first == 1 || second == 1); i++) {
+        Sleep(5);
+        if (first == 1) first = vapor_installer_state(1, &one);
+        if (second == 1) second = vapor_installer_state(2, &two);
+    }
+    CHECK(first == 2 && one == 3 && second == 2 && two == 4);
 
     // Process tracking and tray quick-launch helpers.
     CHECK(vapor_pid_alive(GetCurrentProcessId()) == 1);
