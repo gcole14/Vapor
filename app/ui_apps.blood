@@ -25,10 +25,19 @@ fn apps_page(s: State, mut v: ui.View<Msg>, full: f32) {
         }
         let across: u64 = if w >= APP_PAIR { 2 } else { 1 }
         let each = (w - APP_GAP * (across - 1).to_f32()) / across.to_f32()
-        let n: u64 = 0
-        while n < s.apps.len() {
-            v.row_ix(n, ui.Box { gap: APP_GAP }) { mut v => for i in n..std.num.min(n + across, s.apps.len()) { app_card(s, mut v, s.apps[i], each) } }
-            n += across
+        let groups = app_groups(s.apps)
+        for gi in 0..groups.len() {
+            let group = groups[gi].clone()
+            let list: Vec<App> = []
+            for a in s.apps { if a.group == group { list.push(a.clone()) } }
+            v.col("sec_${gi}", ui.Box { gap: APP_GAP, pad: ui.Insets { left: 0.0, top: if gi > 0 { 12.0 } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if !group.is_empty() { title(mut v, "t", group) }
+                let n: u64 = 0
+                while n < list.len() {
+                    v.row_ix(n, ui.Box { gap: APP_GAP }) { mut v => for i in n..std.num.min(n + across, list.len()) { app_card(s, mut v, list[i], each) } }
+                    n += across
+                }
+            }
         }
     }
 }

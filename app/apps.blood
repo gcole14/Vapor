@@ -27,6 +27,8 @@ pub struct App {
     pub about: str = ""
     /// What the PC must have, such as "Windows 11", or "".
     pub needs: str = ""
+    /// Section heading on the Apps page, or "" for the first unlabelled group.
+    pub group: str = ""
     /// The GitHub account it is in, one of `MAKERS`.
     pub owner: str = MAKER
     pub repo: str
@@ -85,9 +87,19 @@ priv fn safe_url(text: str) -> bool {
 }
 
 priv fn App.sound(a: App) -> bool {
-    if !safe_name(a.id) || a.name.trim().is_empty() || a.name.len() > 60 { return false }
+    if !safe_name(a.id) || a.name.trim().is_empty() || a.name.len() > 60 || a.group.len() > 60 { return false }
     if a.link_only() { return safe_url(a.url) }
     a.url.is_empty() && MAKERS.any({ m => m == a.owner }) && safe_name(a.repo) && exe_name(a.exe) && exe_name(a.file("1.0.0")) && !a.key.is_empty()
+}
+
+/// Section headings in order of appearance, with ungrouped apps (`""`) first if any.
+pub fn app_groups(apps: Vec<App>) -> Vec<str> {
+    let out: Vec<str> = []
+    if apps.any({ a => a.group.is_empty() }) { out.push("") }
+    for a in apps {
+        if !a.group.is_empty() && !out.any({ g => g == a.group }) { out.push(a.group.clone()) }
+    }
+    out
 }
 
 /// What the installer of a version is called.
@@ -100,7 +112,7 @@ pub fn read_apps(json: [u8]) -> Vec<App> fails { std.json.Bad } {
     let list = std.json.Cursor.new(json).field("apps")?
     while list.next_elem()? is .Some(j) {
         let a = App {
-            id: j.str_or("id", "")?, name: j.str_or("name", "")?, about: j.str_or("about", "")?, needs: j.str_or("needs", "")?
+            id: j.str_or("id", "")?, name: j.str_or("name", "")?, about: j.str_or("about", "")?, needs: j.str_or("needs", "")?, group: j.str_or("group", "")?.trim().clone()
             owner: j.str_or("owner", MAKER)?, repo: j.str_or("repo", "")?, installer: j.str_or("installer", "")?, key: j.str_or("key", "")?, exe: j.str_or("exe", "")?, url: j.str_or("url", "")?
         }
         if out.len() < MOST_APPS && a.sound() && !out.any({ x => x.id == a.id }) { out.push(move a) }

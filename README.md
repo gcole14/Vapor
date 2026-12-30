@@ -58,6 +58,7 @@ The Apps page shows what is in [`apps/apps.json`](apps/apps.json) on the `main` 
 
 - `id`, and a square picture called `apps/<id>.png`
 - `name`, `about`, and `needs` for what the PC must have, which may be left out
+- `group`, an optional section heading on the Apps page (apps without one appear first)
 - `repo`, the repository's name. It must be public.
 - `owner`, the GitHub account it is in, if that isn't `gcole14`. Vapor only accepts the accounts in `MAKERS` in [`app/apps.blood`](app/apps.blood), so a new one needs a new Vapor.
 - `installer`, the installer's file name in the newest release, where `{version}` stands for the version. The release's tag must look like `v1.2.3`.

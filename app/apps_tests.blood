@@ -33,7 +33,10 @@ test "the published list can be read" {
     provide { std.sys.SystemFs } {
         let text = std.sys.Fs.read_text("apps/apps.json")?
         let apps = read_apps(std.bytes.of_str(text))?
-        assert apps.len() == 5 && apps[0].name == "Vampy" && apps[1].name == "FastDeck" && apps[2].name == "RiffLobby" && apps[3].name == "Switchblade" && apps[4].name == "Blood Hex"
+        assert apps.len() == 5 && apps[0].name == "FastDeck" && apps[1].name == "RiffLobby" && apps[2].name == "Vampy" && apps[3].name == "Switchblade" && apps[4].name == "Blood Hex"
+        assert apps[0].group.is_empty() && apps[1].group.is_empty()
+        assert apps[2].group == "Blood apps" && apps[3].group == "Blood apps" && apps[4].group == "Blood apps"
+        assert app_groups(apps) == ["", "Blood apps"]
         assert !apps[3].link_only() && apps[3].owner == "anomalyco" && apps[3].page() == "https://github.com/anomalyco/switchblade"
         assert apps[4].link_only() && apps[4].page() == "https://anoma.ly/hex/blood/"
         for a in apps { assert !a.about.is_empty() && std.sys.Fs.exists("apps/${a.id}.png")? }
@@ -93,6 +96,14 @@ test "link-only apps validate their website and cannot be installed" {
     s.acts = []
     update(mut s, .InstallApp { id: "hex-blood" })
     assert s.setup == .Idle && s.acts.is_empty()
+}
+
+test "apps are grouped with ungrouped ones first" {
+    let long = "x".repeat(61)
+    let json = "{\"apps\":[{\"id\":\"a\",\"name\":\"A\",\"group\":\"  Blood apps  \",\"url\":\"https://example.com/a\"},{\"id\":\"b\",\"name\":\"B\",\"url\":\"https://example.com/b\"},{\"id\":\"c\",\"name\":\"C\",\"group\":\"Tools\",\"url\":\"https://example.com/c\"},{\"id\":\"d\",\"name\":\"D\",\"group\":\"Blood apps\",\"url\":\"https://example.com/d\"},{\"id\":\"e\",\"name\":\"E\",\"group\":\"$long\",\"url\":\"https://example.com/e\"}]}"
+    let apps = read_apps(std.bytes.of_str(json))?
+    assert apps.len() == 4 && apps[0].group == "Blood apps" && apps[1].group.is_empty() && apps[2].group == "Tools" && apps[3].group == "Blood apps"
+    assert app_groups(apps) == ["", "Blood apps", "Tools"]
 }
 
 test "an app is downloaded, installed and announced" {

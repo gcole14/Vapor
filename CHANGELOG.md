@@ -1,5 +1,9 @@
 # What's new
 
+## 0.12.1
+
+- **Apps** now groups programs into sections via an optional `group` field in `apps/apps.json`. **FastDeck** and **RiffLobby** sit at the top, with **Vampy**, **Switchblade** and **Blood Hex** grouped under **Blood apps**.
+
 ## 0.12.0
 
 - **Apps** now includes **Switchblade** (by Anomaly, installable directly from GitHub) and **Blood Hex** (by Anomaly, linking to its beta download page on `anoma.ly`), alongside **RiffLobby** (by 31Sec).

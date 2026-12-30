@@ -1,16 +1,6 @@
 {
   "apps": [
     {
-      "id": "vampy",
-      "name": "Vampy",
-      "about": "A terminal with tabs, split panes, find and a command palette, built on the core of Ghostty.",
-      "needs": "Windows 11 and a processor with AVX2",
-      "repo": "Vampy",
-      "installer": "Vampy-Setup-{version}.exe",
-      "key": "{7A9B4C2E-6F31-4D8A-B5E2-9C1F0A8D3E4B}_is1",
-      "exe": "vampy.exe"
-    },
-    {
       "id": "fastdeck",
       "name": "FastDeck",
       "about": "A small, fast app for Elgato Stream Deck keys, with live widgets, folders and an importer for your Elgato profiles.",
@@ -31,8 +21,20 @@
       "exe": "RiffLobby.exe"
     },
     {
+      "id": "vampy",
+      "name": "Vampy",
+      "group": "Blood apps",
+      "about": "A terminal with tabs, split panes, find and a command palette, built on the core of Ghostty.",
+      "needs": "Windows 11 and a processor with AVX2",
+      "repo": "Vampy",
+      "installer": "Vampy-Setup-{version}.exe",
+      "key": "{7A9B4C2E-6F31-4D8A-B5E2-9C1F0A8D3E4B}_is1",
+      "exe": "vampy.exe"
+    },
+    {
       "id": "switchblade",
       "name": "Switchblade",
+      "group": "Blood apps",
       "about": "A fast, native launcher for apps, files, clipboard history and quick calculations. Made by Anomaly.",
       "needs": "Windows 11 (x64)",
       "owner": "anomalyco",
@@ -44,6 +46,7 @@
     {
       "id": "hex-blood",
       "name": "Blood Hex",
+      "group": "Blood apps",
       "about": "Local voice dictation rewritten in Blood: hold a key, speak and let go. Early beta from Anomaly.",
       "needs": "Windows 10 or 11 (x64), portable zip download",
       "url": "https://anoma.ly/hex/blood/"
