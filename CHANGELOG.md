@@ -1,5 +1,9 @@
 # What's new
 
+## 0.12.2
+
+- Updated to Blood 0.0.30, bringing smoother mouse-wheel scrolling and UI runtime improvements, along with native Windows version metadata on `Vapor.exe`.
+
 ## 0.12.1
 
 - **Apps** now groups programs into sections via an optional `group` field in `apps/apps.json`. **FastDeck** and **RiffLobby** sit at the top, with **Vampy**, **Switchblade** and **Blood Hex** grouped under **Blood apps**.

@@ -1,6 +1,6 @@
 Package {
     name: "vapor"
-    version: "0.12.1"
+    version: "0.12.2"
     entry: "vapor.main"
     toolchain: "0.0.30"
     windows: Windows {
