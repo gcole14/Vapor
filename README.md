@@ -30,7 +30,7 @@ Vapor can also start with Windows, stay in the system tray when you close it, an
 
 You need Windows 10 or 11 (x64) and:
 
-- Blood 0.0.27
+- Blood 0.0.30
 - LLVM 21.1.8 (`clang`, `lld-link`)
 - Visual Studio Build Tools 2022 with the C++ tools and a Windows SDK
 

@@ -2,7 +2,12 @@ Package {
     name: "vapor"
     version: "0.12.1"
     entry: "vapor.main"
-    toolchain: "0.0.27"
+    toolchain: "0.0.30"
+    windows: Windows {
+        icon: "assets/vapor.ico"
+        product: "Vapor"
+        description: "Vapor"
+    }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
@@ -15,6 +20,7 @@ Package {
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-Wall", "-Wextra", "-DCOBJMACROS"]
             libs: ["winhttp", "bcrypt", "ws2_32", "crypt32", "shell32", "advapi32", "user32", "gdi32", "dwmapi", "uxtheme", "ole32", "version", "comdlg32", "WebView2LoaderStatic"]
             lib_dirs: ["host/webview2"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }
 }

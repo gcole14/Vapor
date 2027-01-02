@@ -821,7 +821,7 @@ static HICON own_icon(int metric_x, int metric_y) {
                       GetSystemMetrics(metric_y), LR_SHARED);
 }
 
-// Finds the app window, gives it the icon that build.ps1 stores in the .exe, and paints its
+// Finds the app window, gives it the icon embedded in the .exe, and paints its
 // title bar `rgb`. Returns 0 until the window exists.
 static WNDPROC g_page_proc;
 
